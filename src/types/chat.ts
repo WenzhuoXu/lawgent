@@ -75,8 +75,13 @@ export type PlanLimit = {
   /** ISO time the window resets */
   resets_at?: string | null;
   severity?: string;
+  /** the server's headline pick for a one-number indicator — not "in force" */
   is_active?: boolean;
-  scope?: string | null;
+  scope?: unknown;
+  /** the model a scoped limit is for (e.g. "Fable"); null = every model */
+  scope_model?: string | null;
+  /** false: scoped to a model the helper does not run */
+  applies?: boolean;
 };
 
 /** The claude.ai plan's usage, read from Claude Code (provider claude_code). */
@@ -130,6 +135,6 @@ export type ChatDetail = {
     created_at: string;
     data?: Record<string, unknown>;
   }>;
-  artifacts: Array<{ id: string; filename: string; url?: string; origin?: string; message_id?: string }>;
+  artifacts: Array<{ id: string; filename: string; url?: string; origin?: string; message_id?: string; view_url?: string }>;
   active_runs: ActiveRun[];
 };

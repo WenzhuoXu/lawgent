@@ -8,6 +8,7 @@
  */
 
 import { rewriteSandboxHref } from "@/lib/artifacts";
+import { t as tr } from "@/i18n";
 
 export type SourceRow = {
   index?: string;
@@ -130,56 +131,60 @@ const DOT: Record<SourceRow["status"], string> = {
 function headingOf(md: string): string {
   const first = md.trim().split("\n")[0] ?? "";
   const text = first.replace(/^#+\s*/, "").trim();
-  return text || "资料来源";
+  return text || tr.sourcesHeading;
 }
 
+export const STATUS_BADGE: Record<SourceRow["status"], string> = {
+  ok: "bg-[var(--ok-tint)] text-[var(--ok)]",
+  none: "bg-secondary-container text-on-secondary-container",
+  warn: "bg-[var(--review-tint)] text-[var(--review)]",
+  bad: "bg-[var(--dnf-tint)] text-[var(--dnf)]",
+};
+
+/** The status cell without the status word the badge already shows. */
+function noteText(note?: string): string {
+  return (note ?? "")
+    .replace(/^\s*(已在线核验|已核验|未核验|用户提供|无法获得具体条款|verified online|verified|unverified|user-provided)\s*[，,：:;；]?\s*/i, "")
+    .replace(/^[（(](.*)[)）]$/, "$1")
+    .trim();
+}
+
+export function statusLabel(status: SourceRow["status"]): string {
+  return tr.sourceStatus[status];
+}
+
+/** The answer's sources: number, citation (linked when it has a URL), status. */
 export function SourcesList({ markdown }: { markdown: string }) {
   const rows = parseSourcesTable(markdown);
   if (!rows) return null;
 
   return (
-    <section className="not-prose mt-4">
-      <h3 className="mb-2 flex items-center gap-2 font-serif text-base font-semibold">
-        <span>📚</span> {headingOf(markdown)}
-        <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-normal text-content-secondary">
-          {rows.length}
-        </span>
-      </h3>
-      <ol className="flex flex-col gap-2">
-        {rows.map((r, i) => (
-          <li
-            key={i}
-            className="flex gap-2.5 rounded-lg border bg-panel px-3 py-2.5 text-sm"
-          >
-            <span className={`mt-1.5 size-2 shrink-0 rounded-full ${DOT[r.status]}`} title={r.status} />
-            <div className="min-w-0 flex-1">
-              {r.claim ? (
-                <div className="font-serif leading-snug text-foreground">
-                  {r.index ? <span className="mr-1 font-mono text-xs text-content-faint">[{r.index}]</span> : null}
-                  {r.claim}
-                </div>
-              ) : null}
-              <div className={r.claim ? "mt-1 text-xs text-content-secondary" : "text-sm text-foreground"}>
-                {!r.claim && r.index ? (
-                  <span className="mr-1 font-mono text-xs text-content-faint">[{r.index}]</span>
-                ) : null}
+    <section className="not-prose mt-4 flex flex-col gap-0.5 border-t pt-3">
+      <h3 className="mb-1 text-[13px] font-medium text-muted-foreground">{headingOf(markdown)}</h3>
+      <ol className="flex flex-col gap-0.5">
+        {rows.map((r, i) => {
+          const label = [r.claim, r.pinpoint].filter(Boolean).join(" · ");
+          return (
+            <li key={i} className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-[13.5px] hover:bg-surface-low">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-high text-[11px] font-medium">
+                {r.index || i + 1}
+              </span>
+              <span className="min-w-0 flex-1">
                 {r.pinpointHref ? (
-                  <a
-                    href={rewriteSandboxHref(r.pinpointHref)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-primary hover:underline"
-                  >
-                    {r.pinpoint} ↗
+                  <a href={rewriteSandboxHref(r.pinpointHref)} target="_blank" rel="noreferrer" className="hover:text-primary hover:underline">
+                    {label}
                   </a>
                 ) : (
-                  <span>{r.pinpoint}</span>
+                  label
                 )}
-              </div>
-              {r.note ? <div className="mt-0.5 text-xs text-content-faint">{r.note}</div> : null}
-            </div>
-          </li>
-        ))}
+                {noteText(r.note) ? <span className="block text-xs text-muted-foreground">{noteText(r.note)}</span> : null}
+              </span>
+              <span className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[11.5px] font-medium ${STATUS_BADGE[r.status]}`}>
+                {statusLabel(r.status)}
+              </span>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );

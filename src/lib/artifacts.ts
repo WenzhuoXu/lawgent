@@ -1,3 +1,5 @@
+import { t as tr } from "@/i18n";
+
 /** Artifact/link helpers. */
 
 /**
@@ -16,12 +18,12 @@ export function rewriteSandboxHref(href: string): string {
 export function artifactOrigin(origin?: string): string {
   switch (origin) {
     case "fetched":
-      return "Downloaded";
+      return tr.origin.fetched;
     case "generated":
-      return "Generated";
+      return tr.origin.generated;
     case "uploaded":
-      return "Uploaded";
+      return tr.origin.uploaded;
     default:
-      return "Saved";
+      return tr.origin.saved;
   }
 }

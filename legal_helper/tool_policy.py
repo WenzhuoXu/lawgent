@@ -72,6 +72,7 @@ MUTATING_TOOLS = frozenset(
         # The one render_* that is not a page render: it authors a diagram, so
         # it produces a deliverable rather than a view of an existing one.
         "render_flowchart_image",
+        "write_page",
     }
 )
 

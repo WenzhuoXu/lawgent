@@ -14,9 +14,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 from .answer_contract import SOURCES_HEADING, STATUS
+from .pages import is_page, view_url, view_url_for
 
 _URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+[^\s<>()\"'\].,;:!?。，；：！？）]")
 # A markdown link: [label](target). Targets may be URLs or local paths — or
@@ -96,8 +97,37 @@ def resolve_local_link(target: str) -> Optional[str]:
         # and are never listed, so a link to one would be dead.
         if not parts or any(part.startswith(("_", ".")) for part in parts):
             return None
+        if is_page(parts[-1]):
+            # A web page is published: link where it opens, not the download.
+            return view_url(chat_id, "/".join(parts))
         return f"/api/artifacts/chat_artifacts/{chat_id}/{quote(parts[-1])}"
     return None
+
+
+def chat_page_link(target: str) -> Optional[str]:
+    """The ``/view`` address of a page the turn's folder holds, linked by a relative path.
+
+    An author that wrote ``风险看板.html`` links it as written —
+    ``[打开看板](风险看板.html)`` — which no route serves; the linter used to
+    unlink it. The folder is the turn's ``outputs_dir`` (the chat's own).
+    """
+    rel = unquote(target.strip())
+    if rel.startswith("./"):
+        rel = rel[2:]
+    if not rel or "://" in rel or rel.startswith(("/", "#", "~")) or not is_page(rel):
+        return None
+    try:
+        from .config import current_settings
+
+        root = current_settings().outputs_dir
+    except Exception:  # noqa: BLE001 - no settings, no folder to look in
+        return None
+    if root.parent.name != "chat_artifacts":
+        return None
+    path = root / rel
+    if not path.is_file():
+        return None
+    return view_url_for(root.name, root, path)
 
 
 @dataclass
@@ -238,7 +268,7 @@ class AnswerLinter:
             if clean != target:
                 self.counts.tracking_params += 1
             return f"[{label}]({clean})"
-        resolved = resolve_local_link(target)
+        resolved = resolve_local_link(target) or chat_page_link(target)
         if resolved:
             self.counts.upload_links_resolved += 1
             return f"[{label}]({resolved})"

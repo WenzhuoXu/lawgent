@@ -198,6 +198,11 @@ def compose_deck_task(
         lines += ["", "Source files the deck also draws on:"]
         lines += [f"- `{p}`" for p in sources]
     lines += ["", "<brief>", brief.strip(), "</brief>", ""]
+    from ..learning import deck_block
+
+    preferences = deck_block(current_settings())
+    if preferences:
+        lines += [preferences, ""]
     lines += [
         "## Delivery",
         "",

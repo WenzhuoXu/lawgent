@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import type { AuditItem } from "@/lib/dataParts";
 import type { SourceRow } from "@/components/parts/SourcesList";
 import { rewriteSandboxHref } from "@/lib/artifacts";
+import { t as tr } from "@/i18n";
 
 export type RowTone = "ok" | "review" | "bad";
 
@@ -37,9 +38,9 @@ export function itemTone(item: AuditItem): RowTone {
 
 /** Action link text per tone (gold: 打开原文 / 查看差异 / 重新检索). */
 function actionLabel(tone: RowTone): string {
-  if (tone === "bad") return "重新检索 / Re-search";
-  if (tone === "review") return "查看差异 / View diff";
-  return "打开原文 ↗";
+  if (tone === "bad") return tr.reSearch;
+  if (tone === "review") return tr.viewDiff;
+  return tr.openSource;
 }
 
 /** Compact mono meta line: jurisdiction · issue-type · what the source says. */
@@ -114,7 +115,7 @@ export function AuditItemRows({
           <CitationRow
             key={i}
             tone={tone}
-            cite={it.claimed || it.location || "引证 / Citation"}
+            cite={it.claimed || it.location || tr.citation}
             meta={itemMeta(it)}
             action={actionLabel(tone)}
             onAction={onAction ? () => onAction(it) : undefined}
@@ -146,7 +147,7 @@ export function SourceRows({ rows }: { rows: SourceRow[] }) {
             tone={tone}
             cite={cite}
             meta={meta}
-            action={r.pinpointHref ? "打开原文 ↗" : undefined}
+            action={r.pinpointHref ? tr.openSource : undefined}
             actionHref={r.pinpointHref}
           />
         );

@@ -16,6 +16,7 @@ from anthropic.lib.tools._beta_functions import (
     ToolError,
 )
 
+from .. import steering
 from ..attachments import needs_anthropic_files_beta
 from ..config import Settings
 from ..logging_setup import TurnTimer, agent_name_var, log_turn, log_workflow_event, tool_call_id_var
@@ -366,6 +367,10 @@ def _execute_tool_uses(
         # After every tool_result block, as the API requires; append-only, so
         # earlier turns are never edited and later thinking stays valid.
         content.append({"type": "text", "text": "\n".join(lines)})
+    note = steering.take_for_author()
+    if note:
+        # A message the user sent mid-turn, after the results it follows.
+        content.append({"type": "text", "text": note})
     return {"role": "user", "content": content}
 
 

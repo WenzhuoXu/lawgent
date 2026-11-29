@@ -23,12 +23,14 @@ from pydantic import BaseModel
 
 from .artifact_origin import origin_for
 from .chat_models import ArtifactRecord, ChatMessage, ChatSettings
+from . import previews, steering
 from .chat_store import ChatStore
-from .config import current_settings, load_settings, override_current_settings
+from .config import Settings, current_settings, load_settings, override_current_settings
 from .domains import available_packs, load_pack
 from .errors import OUT_OF_MONEY_MESSAGE, is_out_of_money_error
 from .logging_setup import setup_logging, transient_event_sink_var, workflow_event_sink_var
-from .memory import summarize_title_with_fast_model, summarize_with_fast_model
+from .memory import rebuild_due, rebuild_summary, summarize_title_with_fast_model, summarize_with_fast_model
+from .pages import VIEW_PREFIX, PageWatch, media_type_for, resolve_view_path, view_headers, view_url_for
 from .projects import ProjectStore, active_project
 from .skills import list_skills
 from .usage import usage_run_context
@@ -185,9 +187,17 @@ def _artifact_url(chat_id: str, artifact_id: str) -> str:
     return f"/api/chats/{chat_id}/artifacts/{artifact_id}"
 
 
+def _chat_artifacts_root(chat_id: str) -> Path:
+    return load_settings().outputs_dir / "chat_artifacts" / _safe_chat_id(chat_id)
+
+
 def _artifact_payload(artifact: ArtifactRecord) -> dict[str, Any]:
     payload = artifact.model_dump()
     payload["url"] = _artifact_url(artifact.chat_id, artifact.id)
+    # A web page is published as well as delivered: the UI previews it here.
+    view = view_url_for(artifact.chat_id, _chat_artifacts_root(artifact.chat_id), artifact.path)
+    if view:
+        payload["view_url"] = view
     return payload
 
 
@@ -381,6 +391,66 @@ def _maybe_generate_chat_title(
 _housekeeping_log = logging.getLogger("legal_helper.server.housekeeping")
 _HOUSEKEEPING_LOCK = threading.Lock()
 _HOUSEKEEPING_QUEUES: dict[str, deque[Callable[[], None]]] = {}
+
+
+def _roll_chat_memory(
+    store: ChatStore, chat_id: str, settings: Settings, recent: list[ChatMessage], previous: str
+) -> str:
+    """The chat's summary after this turn: rebuilt from the whole transcript
+    when enough has happened since the last rebuild, else rolled forward by
+    delta over the recent messages. A rebuild that fails or comes back empty
+    falls back to the delta; each one is logged with the summary it replaced."""
+    transcript = store.list_messages(chat_id)
+    if rebuild_due(len(transcript), _rebuilt_upto(store, chat_id)):
+        try:
+            rebuilt = rebuild_summary(settings, transcript, previous)
+        except Exception:  # noqa: BLE001 — the delta below still runs
+            _housekeeping_log.exception("memory rebuild failed for chat %s", chat_id)
+            rebuilt = None
+        if rebuilt:
+            store.add_event(
+                chat_id,
+                "memory_rebuilt",
+                {"messages": len(transcript), "chars_before": len(previous), "chars_after": len(rebuilt), "previous": previous},
+            )
+            return rebuilt
+    return summarize_with_fast_model(settings, recent, previous)
+
+
+def _rebuilt_upto(store: ChatStore, chat_id: str) -> int:
+    last = store.last_event(chat_id, "memory_rebuilt")
+    return int((last.data or {}).get("messages") or 0) if last else 0
+
+
+def _fresh_chat_memory(store: ChatStore, chat_id: str, settings: Settings, before: str) -> str:
+    """The chat's summary, rebuilt from the transcript before message `before`
+    if anything was said since the last rebuild — for a turn that reads it
+    from scratch (a fresh Claude Code session, or another provider taking over
+    from one). Claude Code chats keep no per-turn summary, so this is where
+    theirs is made. On failure the summary as it stands is returned."""
+    previous = store.get_chat(chat_id).memory_summary
+    transcript = []
+    for m in store.list_messages(chat_id):
+        if m.id == before:
+            break
+        transcript.append(m)
+    if not transcript or _rebuilt_upto(store, chat_id) >= len(transcript):
+        return previous
+    try:
+        rebuilt = rebuild_summary(settings, transcript, previous)
+    except Exception:  # noqa: BLE001 — the turn goes on with what there is
+        _housekeeping_log.exception("on-demand memory rebuild failed for chat %s", chat_id)
+        return previous
+    if not rebuilt:
+        return previous
+    store.update_chat(chat_id, memory_summary=rebuilt)
+    store.add_event(
+        chat_id,
+        "memory_rebuilt",
+        {"messages": len(transcript), "on_demand": True, "chars_before": len(previous),
+         "chars_after": len(rebuilt), "previous": previous},
+    )
+    return rebuilt
 
 
 def _submit_chat_housekeeping(chat_id: str, job: Callable[[], None]) -> None:
@@ -770,7 +840,7 @@ def _default_context_window() -> int:
 @app.get("/api/usage")
 def usage_summary(month: Optional[str] = None) -> dict[str, Any]:
     """Monthly cost-center summary (tokens, cached tokens, estimated cost)."""
-    from .claude_code.runtime import plan_usage
+    from .claude_code.runtime import plan_usage, with_applies
     from .usage import month_summary
 
     settings = current_settings()
@@ -778,9 +848,91 @@ def usage_summary(month: Optional[str] = None) -> dict[str, Any]:
     # The claude.ai plan's limits as Claude Code's `/usage` reports them — the
     # usage that counts on a flat-rate plan. Read at most once a minute (each
     # claude_code turn also refreshes it); tokens and dollars above are only
-    # the API-price equivalent.
-    summary["subscription"] = plan_usage(settings)
+    # the API-price equivalent. A limit scoped to a model the helper never
+    # runs (the plan's Fable cap) is marked `applies: false`.
+    plan = plan_usage(settings)
+    summary["subscription"] = (
+        with_applies(plan, settings.offered_models_for_provider("claude_code")) if plan else None
+    )
     return summary
+
+
+# --- practice memory: the front page, the notes, feedback -------------------
+
+
+class FeedbackRequest(BaseModel):
+    rating: str
+    note: str = ""
+
+
+def _learning_store():
+    from .learning import LearningStore
+
+    return LearningStore.for_settings(current_settings())
+
+
+@app.get("/api/home")
+def home_page() -> dict[str, Any]:
+    """The front page the daily run wrote: cards, attention items, news.
+
+    ``{}`` until the first run; the UI then shows its built-in cards.
+    """
+    return _learning_store().home()
+
+
+@app.get("/api/learning")
+def learning_overview() -> dict[str, Any]:
+    """The practice notes as the author sees them, and the last run."""
+    from .learning import daily
+
+    store = _learning_store()
+    lessons = store.lessons()
+    counts = store.selection_counts()
+    state = store.state()
+    return {
+        "enabled": current_settings().learning_enabled,
+        "running": daily.running(),
+        "profile": store.profile(),
+        "interests": store.interests(),
+        "lessons": [{**l.to_dict(), "selected_30d": counts.get(l.slug, 0)} for l in lessons],
+        "problems": store.problems(),
+        "state": {
+            k: state.get(k)
+            for k in ("status", "last_run", "last_run_date", "summary", "error", "delta", "seconds", "by")
+        },
+    }
+
+
+@app.post("/api/learning/run")
+def learning_run_now() -> dict[str, Any]:
+    """Start the daily run now, in the background (it spends plan quota)."""
+    from .learning import daily
+
+    if daily.running():
+        raise HTTPException(status_code=409, detail="The update is already running")
+    threading.Thread(target=daily.run_daily, daemon=True, name="learning-manual").start()
+    return {"status": "started"}
+
+
+@app.delete("/api/learning/lessons/{slug}")
+def learning_delete_lesson(slug: str) -> dict[str, Any]:
+    if not _learning_store().delete_lesson(slug):
+        raise HTTPException(status_code=404, detail="No such lesson")
+    return {"deleted": slug}
+
+
+@app.post("/api/chats/{chat_id}/messages/{message_id}/feedback")
+def message_feedback(chat_id: str, message_id: str, req: FeedbackRequest) -> dict[str, Any]:
+    """A rating on an answer; the next daily run reads it with the exchange."""
+    rating = req.rating.strip().lower()
+    if rating not in {"up", "down"}:
+        raise HTTPException(status_code=400, detail="rating must be 'up' or 'down'")
+    try:
+        _store().get_chat(chat_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    _learning_store().add_feedback(chat_id, message_id, rating, req.note.strip()[:2000])
+    return {"ok": True}
 
 
 async def _save_chat_upload(chat_id: str, file: UploadFile) -> dict[str, str]:
@@ -820,6 +972,36 @@ def download_chat_artifact(chat_id: str, artifact_id: str) -> FileResponse:
     return _artifact_file_response(_store(), chat_id, artifact_id)
 
 
+def _artifact_for_preview(chat_id: str, artifact_id: str) -> Path:
+    store = _store()
+    try:
+        artifact = store.get_artifact(artifact_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    if artifact.chat_id != chat_id or not _is_chat_artifact_path(artifact.path, chat_id):
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    path = Path(artifact.path).resolve()
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Artifact file is gone")
+    return path
+
+
+@app.get("/api/chats/{chat_id}/artifacts/{artifact_id}/preview")
+def preview_chat_artifact(chat_id: str, artifact_id: str) -> dict[str, Any]:
+    """The preview pane's view of a deliverable: kind, reading text, pages."""
+    path = _artifact_for_preview(chat_id, artifact_id)
+    return previews.describe(load_settings().state_dir, path)
+
+
+@app.get("/api/chats/{chat_id}/artifacts/{artifact_id}/preview/{page}.png")
+def preview_chat_artifact_page(chat_id: str, artifact_id: str, page: int, width: int = 1100) -> FileResponse:
+    path = _artifact_for_preview(chat_id, artifact_id)
+    png = previews.page_png(load_settings().state_dir, path, page, width=max(400, min(width, 2000)))
+    if png is None:
+        raise HTTPException(status_code=404, detail="No such page")
+    return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
 @app.get("/api/artifacts/{name:path}")
 def download_artifact(name: str) -> FileResponse:
     # A file addressed by name, the form the answer lint and the UI rewrite
@@ -832,6 +1014,19 @@ def download_artifact(name: str) -> FileResponse:
             if artifact.filename == filename:
                 return _artifact_file_response(store, chat_id, artifact.id)
     raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+@app.get(VIEW_PREFIX + "/{chat_id}/{path:path}")
+def view_chat_page(chat_id: str, path: str) -> FileResponse:
+    """A deliverable of this chat, served inline: a web page the author wrote,
+    or a file such a page references by a relative path.
+
+    Sandboxed by CSP (see ``pages``); the download route stays the download.
+    """
+    target = resolve_view_path(_chat_artifacts_root(chat_id), path)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return FileResponse(target, media_type=media_type_for(target), headers=view_headers(target))
 
 
 @app.get("/api/chats/{chat_id}/uploads/{upload_id}/{filename}")
@@ -1150,6 +1345,7 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
     store.merge_message_metadata(assistant_msg.id, {"run_id": run.id})
     q = _subscribe_run(run.id)
     cancel_event = _register_run_cancel_event(run.id)
+    steering.begin(chat_id, run.id)
 
     def emit(event: str, data: Any) -> None:
         _publish_run(run.id, event, data)
@@ -1172,6 +1368,19 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
         if current.status == "running":
             _mark_run_cancelled(store, run.id)
 
+    # Set once the run's folder is known: pages the turn writes, reported as
+    # each tool call finishes so the preview opens while the turn runs.
+    page_watch: list[PageWatch] = []
+
+    def preview_pages(record: dict[str, Any]) -> None:
+        if not page_watch or record.get("event_type") != "local_tool_call_finished":
+            return
+        try:
+            for page in page_watch[0].changed():
+                emit("page_preview", page)
+        except Exception:  # noqa: BLE001 - a preview must never cost the turn
+            logging.getLogger("legal_helper.server").debug("page preview scan failed", exc_info=True)
+
     def sink(record: dict[str, Any]) -> None:
         # Persisting a progress event is best-effort: a write that cannot get
         # the database lock must cost one event row, never the whole answer.
@@ -1188,6 +1397,7 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
                 "persist_error": str(exc)[:200],
             }
         emit("workflow_event", payload)
+        preview_pages(record)
 
     def transient(kind: str, data: dict[str, Any]) -> None:
         # A specialist's live preview: forwarded, never persisted.
@@ -1206,6 +1416,7 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
         active_project_id = _project_store().project_id_for_chat(chat_id)
         seen_paths = store.existing_artifact_paths(chat_id)
         deliverables_before = _deliverable_snapshot(run_settings.outputs_dir)
+        page_watch.append(PageWatch(run_settings.outputs_dir, chat_id))
         last_persisted_at = 0.0
         try:
             with override_current_settings(run_settings), active_project(active_project_id), usage_run_context(
@@ -1242,16 +1453,30 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
                 )
                 available_files = _chat_upload_inventory(chat_id, exclude=attachments)
                 generated_files = _chat_generated_inventory(store, chat_id)
+                memory_summary = chat.memory_summary
+                memory_kwargs: dict[str, Any] = {}
+                if run_settings.provider == "claude_code":
+                    # Read only by a fresh session, so made only for one.
+                    memory_kwargs["fresh_memory"] = lambda: _fresh_chat_memory(
+                        store, chat_id, run_settings, user_msg.id
+                    )
+                else:
+                    from .claude_code.executor import previous_session
+
+                    if previous_session(recent):
+                        # Taking over from Claude Code, which kept no summary.
+                        memory_summary = _fresh_chat_memory(store, chat_id, run_settings, user_msg.id)
                 for ev in executor.stream(
                     req.message,
                     attachments=attachments,
                     available_files=available_files,
                     generated_files=generated_files,
                     recent_messages=recent,
-                    memory_summary=chat.memory_summary,
+                    memory_summary=memory_summary,
                     skill_hint=settings_model.skill_hint,
                     cancel_event=cancel_event,
                     resume_run_id=req.resume_run_id,
+                    **memory_kwargs,
                 ):
                     if is_cancelled():
                         finish_cancelled()
@@ -1393,12 +1618,17 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
                             # Bookkeeping calls are not part of the run's trace.
                             sink_token = workflow_event_sink_var.set(None)
                             try:
-                                previous = store.get_chat(chat_id).memory_summary
-                                summary = summarize_with_fast_model(settings, messages, previous)
-                                store.update_chat(chat_id, memory_summary=summary)
-                                # Reaches a client still attached (none, once
-                                # `done` has closed the stream); persisted either way.
-                                emit("memory_updated", {"summary": summary})
+                                # A Claude Code session carries the chat itself; its
+                                # summary is made only when a fresh session needs one
+                                # (`_fresh_chat_memory`). Other providers read it every
+                                # turn, so for them it rolls forward here.
+                                if settings.provider != "claude_code":
+                                    previous = store.get_chat(chat_id).memory_summary
+                                    summary = _roll_chat_memory(store, chat_id, settings, messages, previous)
+                                    store.update_chat(chat_id, memory_summary=summary)
+                                    # Reaches a client still attached (none, once
+                                    # `done` has closed the stream); persisted either way.
+                                    emit("memory_updated", {"summary": summary})
                                 _maybe_generate_chat_title(store, chat_id, settings, emit)
                             finally:
                                 workflow_event_sink_var.reset(sink_token)
@@ -1450,6 +1680,11 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
             if not run_finished:
                 persist_assistant(assistant_text, {"run_status": "error"})
                 store.update_run(run.id, status="error", error="Workflow ended before completion.", finished=True)
+            # Messages sent mid-turn that met no tool boundary: the UI sends
+            # them as the next message, so they are only reported here.
+            undelivered = steering.end(chat_id, run.id)
+            if undelivered:
+                emit("steer_undelivered", {"texts": undelivered})
             transient_event_sink_var.reset(transient_token)
             workflow_event_sink_var.reset(token)
             _finish_run_streams(run.id)
@@ -1479,6 +1714,23 @@ def _stream_chat_turn(chat_id: str, req: ChatStreamRequest) -> StreamingResponse
     thread = threading.Thread(target=produce, daemon=True)
     thread.start()
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+class SteerRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/chats/{chat_id}/steer")
+def steer_chat_turn(chat_id: str, req: SteerRequest) -> dict[str, Any]:
+    """Hand a message to the running turn; it reaches the author at the next
+    tool boundary. ``accepted`` is false when no turn is running: send it as
+    an ordinary message instead."""
+    return {"accepted": steering.submit(_safe_chat_id(chat_id), req.text)}
+
+
+@app.delete("/api/chats/{chat_id}/steer")
+def unsteer_chat_turn(chat_id: str, req: SteerRequest) -> dict[str, Any]:
+    return {"removed": steering.retract(_safe_chat_id(chat_id), req.text)}
 
 
 @app.post("/api/chats/{chat_id}/messages/stream")

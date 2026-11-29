@@ -128,7 +128,10 @@ export type PlanUsageData = {
     percent?: number | null;
     resetsAt?: string | null;
     severity?: string;
-    isActive?: boolean;
+    /** the model a scoped limit is for (e.g. "Fable"); null = every model */
+    scopeModel?: string | null;
+    /** false: scoped to a model the helper does not run */
+    applies?: boolean;
   }[];
 };
 
@@ -151,6 +154,16 @@ export type ArtifactData = {
   url: string;
   origin?: string;
   messageId?: string;
+  /** A web page's address on this site (`/view/…`): previewed, not only downloaded. */
+  viewUrl?: string;
+};
+
+/** A page a tool call just wrote or rewrote, while the turn is still running. */
+export type PagePreviewData = {
+  filename: string;
+  path: string;
+  viewUrl: string;
+  rev: string;
 };
 
 /** Per-turn token usage + wall-clock (drives the sidebar Context ring, the
@@ -184,6 +197,9 @@ export type PhaseId =
 
 export type PhaseData = { phase: PhaseId; detail?: string };
 
+/** A message the user sent mid-turn, as the agent read it. */
+export type SteerData = { text: string };
+
 /** The `data` part payload map — keys become `data-<key>` part types. */
 export type LegalDataParts = {
   workflow: WorkflowData;
@@ -193,6 +209,7 @@ export type LegalDataParts = {
   compaction: CompactionData;
   memory: MemoryData;
   artifact: ArtifactData;
+  pagePreview: PagePreviewData;
   packs: PacksData;
   degraded: DegradedData;
   phase: PhaseData;
@@ -201,6 +218,7 @@ export type LegalDataParts = {
   rateLimit: RateLimitData;
   planUsage: PlanUsageData;
   session: SessionData;
+  steer: SteerData;
 };
 
 /** Metadata carried on assistant messages (duration, run id, provider). */

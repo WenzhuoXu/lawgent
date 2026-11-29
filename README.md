@@ -13,7 +13,7 @@ redline, workbook, or deck.
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Engines](https://img.shields.io/badge/engines-Claude%20Code%20(Agent%20SDK)%20%7C%20Anthropic%20API%20%7C%20OpenAI%20API-6E56CF)
-![Sources](https://img.shields.io/badge/official%20sources-37%20in%2022%20jurisdictions-0EA5A4)
+![Sources](https://img.shields.io/badge/official%20sources-40%20in%2023%20jurisdictions-0EA5A4)
 ![RAG](https://img.shields.io/badge/RAG-bge--m3%20%2B%20Qdrant%20(local)-F59E0B)
 ![License](https://img.shields.io/badge/license-MIT-64748B)
 
@@ -37,7 +37,7 @@ redline, workbook, or deck.
 
 Two changes, and a change of direction.
 
-### 1. Legal sources: a rebuilt research layer, 37 official databases in 22 jurisdictions
+### 1. Legal sources: a rebuilt research layer, 40 official databases in 23 jurisdictions
 
 The per-database connectors (`flk_npc_*`, `eurlex_*`, `ecfr_*`, `federal_register_*`,
 `govinfo_*`, `courtlistener_*`, `ethiopia_law_*`, `legal_source_search`, and the
@@ -57,7 +57,7 @@ Each database is one small adapter (`legal_helper/research/sources/<code>.py`). 
 ranges, in-document search, caching, OCR for scans and the tool surface are shared, so adding a
 jurisdiction is typically a few hundred lines. A database that cannot be reached says so rather than
 returning "nothing found", and `serve` probes every source live at startup (search, fetch, one
-provision). At the last probe (2026-11-09), 35 of 37 passed.
+provision). Every source passed the live probe on 2026-11-11.
 
 | Jurisdiction | Official sources (`source id`) | Holds | Search |
 |---|---|---|---|
@@ -74,8 +74,8 @@ provision). At the last probe (2026-11-09), 35 of 37 passed.
 | 🇯🇵 **Japan** | e-Gov 法令 API v2 (`jp.egov`) · Japanese Law Translation (`jp.jlt`, secondary) | current 法律・政令・省令 with revision history; unofficial English | keyword, full text |
 | 🇰🇷 **Korea** | 국가법령정보센터 law.go.kr (`kr.law_web`) | statutes with every version, 판례, unofficial English | keyword, full text |
 | 🇸🇬 **Singapore** | eLitigation (`sg.elitigation`) | Court of Appeal, High Court and SICC judgments | full text |
-| 🇲🇾 **Malaysia** | eJudgment (`my.ejudgment`) | Federal Court, Court of Appeal, High Court grounds of judgment | keyword (catchwords) |
-| 🇵🇭 **Philippines** | Supreme Court E-Library (`ph.elibrary`) · LawPhil (`ph.lawphil`) | Supreme Court decisions since 1901; Republic Acts and decrees as enacted | full text, keyword |
+| 🇲🇾 **Malaysia** | eJudgment (`my.ejudgment`) | Federal Court, Court of Appeal, High Court grounds of judgment; searched in a local catalogue of the portal's listing, filled in the background | catchwords, parties, case no. |
+| 🇵🇭 **Philippines** | LawPhil: Supreme Court decisions (`ph.lawphil_sc`) · statutes (`ph.lawphil`) | ~67,000 Supreme Court decisions since 1901; Republic Acts and decrees as enacted | caption, G.R. no., keyword |
 | 🇹🇭 **Thailand** | Office of the Council of State (`th.ocs`) | Acts, Codes, decrees, section-level text, every version | keyword, full text |
 | 🇻🇳 **Vietnam** | Công báo (`vn.congbao`) · vbpl.vn (`vn.vbpl`) | Official Gazette incl. consolidated texts; MoJ database with in-force status | keyword, full text |
 | 🇮🇩 **Indonesia** | JDIH Setneg (`idn.jdih`) | Undang-Undang to Inpres, with status and amendment links | keyword |
@@ -84,12 +84,19 @@ provision). At the last probe (2026-11-09), 35 of 37 passed.
 | 🇨🇦 **Canada** | Justice Laws (`ca.justice`) · Lexum (`ca.lexum`) | consolidated federal Acts and regulations, en / fr; SCC, FCA and FC decisions | keyword, full text |
 | 🇶🇦 **Qatar** | Al Meezan, Ministry of Justice (`qa.almeezan`) | laws, decrees, resolutions with per-article status; Court of Cassation rulings, ar / en | keyword, full text |
 | 🇪🇹 **Ethiopia** | Federal Negarit Gazeta (`et.negarit`) | federal proclamations; scans read by OCR | keyword |
+| 🇧🇷 **Brazil** | normas.leg.br (`br.normas`) · STF (`br.stf`) · STJ, SCON (`br.stj`) | federal legislation in its current consolidated text (Constitution also en / fr), revocation status; STF acórdãos with inteiro teor, súmulas, repercussão geral teses; STJ acórdãos of every year with inteiro teor | keyword, full text |
 
 "Key" marks a source that needs a free or subscribed credential (see
 [API keys](#api-keys-and-what-unlocks-what)); without it the source reports `needs key`
 instead of an empty result. Deliberately left out: UK case law (the Open Justice Licence bars
-computational analysis), Malaysian legislation and BC Laws (robots rules or signed links), and
-the Taiwan and Vietnam court sites (unreachable from the test host). The aviation pack keeps its
+computational analysis), Malaysian legislation and BC Laws (robots rules or signed links), the
+Taiwan and Vietnam court sites (unreachable from the test host), the Philippine Supreme Court's
+E-Library and website (their firewalls refuse the test host; LawPhil serves the decisions), and
+Brazil's Planalto and LexML (a connection reset and a bot check; normas.leg.br and the Senate's
+register serve the legislation). Malaysia's eJudgment search times out on the court's own
+server, so its listing is read into a local catalogue in the background, newest month first —
+about a day for the first full pass at the server's pace, one request at a time
+(`LEGAL_HELPER_MY_CATALOGUE=0` turns it off). The aviation pack keeps its
 own regulator tools (CAAC, FAA DRS, EASA, ECAA) on top of this layer.
 
 ### 2. A second channel: Claude Code, with Lawgent as a legal plugin
@@ -158,9 +165,9 @@ article numbers, and knows one legal system. This repository is the other thing 
 **harness** around the model that makes legal output checkable. Three commitments shape it:
 
 **1. Primary sources, not recollection.** Statutes, regulations, and judgments are fetched
-live from the databases that publish them — 37 official sources in 22 jurisdictions, from
+live from the databases that publish them — 40 official sources in 23 jurisdictions, from
 国家法律法规数据库 and PKULaw to EUR-Lex, eCFR and e-Gov
-([the table](#1-legal-sources-a-rebuilt-research-layer-37-official-databases-in-22-jurisdictions))
+([the table](#1-legal-sources-a-rebuilt-research-layer-40-official-databases-in-23-jurisdictions))
 — or read from a locally ingested corpus (the CAAC rules, ICAO documents). Where no connector exists, the official gazette, regulator
 or court site is searched. The rule is to cite only what was read.
 
@@ -178,7 +185,7 @@ hierarchy it follows change with the jurisdiction; the answer's language follows
 PRC law is the default frame: the playbook ranks legislation in 立法法 order, weight-labels
 every case and cites the version in force on the date of the facts
 ([details](#multi-nation-one-harness-many-legal-systems)). US and EU are first-class
-comparative systems, and twenty more jurisdictions have their own official sources; ICAO
+comparative systems, and twenty-one more jurisdictions have their own official sources; ICAO
 ships with the aviation pack.
 
 Around them sit durable project memory for matters that outlive a chat and a per-turn cost
@@ -243,7 +250,7 @@ flowchart TB
 
     subgraph G["Deferred tools — found by the provider's native tool search"]
         direction LR
-        RS["Research layer<br/>legal_sources · legal_search · legal_fetch<br/>37 official sources · 22 jurisdictions"] ~~~ AV["Aviation pack<br/>CAAC · FAA<br/>EASA · ECAA"] ~~~ RAG["Local RAG<br/>bge-m3 + Qdrant<br/>+ rerank"] ~~~ DOC["Documents<br/>Word · PDF · XLSX<br/>decks · deadlines"]
+        RS["Research layer<br/>legal_sources · legal_search · legal_fetch<br/>40 official sources · 23 jurisdictions"] ~~~ AV["Aviation pack<br/>CAAC · FAA<br/>EASA · ECAA"] ~~~ RAG["Local RAG<br/>bge-m3 + Qdrant<br/>+ rerank"] ~~~ DOC["Documents<br/>Word · PDF · XLSX<br/>decks · deadlines"]
     end
 
     A --> QC["Citation audit before reveal<br/>extract → validate → round-trip quotes → repair"]
@@ -337,7 +344,7 @@ Keys come from the environment or from `.env` / `legal_helper/api_key`, both git
 Every jurisdiction's official databases are reached through the same three research tools,
 `legal_sources` / `legal_search` / `legal_fetch`, with the jurisdiction as an argument; the
 sources and what each holds are in the
-[table above](#1-legal-sources-a-rebuilt-research-layer-37-official-databases-in-22-jurisdictions).
+[table above](#1-legal-sources-a-rebuilt-research-layer-40-official-databases-in-23-jurisdictions).
 A national query reaches the sub-national sources too (US → California) and the other way
 round, because both bodies of law apply there. The prompt names each jurisdiction's databases,
 so the model does not assume a country is uncovered and fall back to web pages.
@@ -963,6 +970,7 @@ Environment-only switches include:
 | `LEGAL_HELPER_UNO_PYTHON` | detected | a Python that can `import uno`, for `compare_docx` |
 | `LEGAL_HELPER_PRICING_JSON` | built-in table | ledger price overrides, shaped like `usage.DEFAULT_PRICING` |
 | `LEGAL_HELPER_RAG_RERANK` | `1` | `0` turns off the local cross-encoder rerank |
+| `LEGAL_HELPER_MY_CATALOGUE` | on | `0` stops the background crawl that fills the Malaysian eJudgment catalogue |
 
 `.mcp.json` is the MCP registry: the nine PKULaw sub-services (remote HTTP), EUR-Lex (stdio)
 and the in-tree `ccar_aviation` server, gated by jurisdiction and active packs. Every
@@ -1100,9 +1108,11 @@ Current limitations, in full:
   `scripts/upgrade_agent_sdk.md`.
 - **Not every jurisdiction has every kind of source.** No UK case law (licence), no Malaysian
   legislation, Victoria search-only, Cambodia from a curated non-official library, Ethiopia
-  from a gazette mirror. At the 2026-11-09 probe, Malaysia's eJudgment and the Philippine
-  Supreme Court E-Library were unreachable; `python -m legal_helper.research.health` re-runs
-  it, and `serve` logs it at startup.
+  from a gazette mirror, Brazil federal only (no ANAC regulations, no state law), Philippine
+  decisions searchable by caption and G.R. number but not by their text. Malaysia's search runs
+  on a local catalogue that is still filling during its first day; until then a hit says what
+  it covers. `python -m legal_helper.research.health` re-runs the live probe, and `serve` logs
+  it at startup.
 - **PKULaw's gateway renames tools without notice.** An unknown tool raises
   `SourceUnavailable` naming what the service lists, so a rename shows in the probe rather than
   as empty results. One of the nine sub-services (`assistant/mcp-pkulaw-search`) refuses the

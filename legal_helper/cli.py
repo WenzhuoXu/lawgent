@@ -317,6 +317,20 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             run_in_background(lambda line: print(line, flush=True))
         except Exception as exc:  # noqa: BLE001 — never block startup
             print(f"warning: research source health check did not start: {exc}", flush=True)
+    # The daily practice-memory run (notes, front-page cards, attention items,
+    # news) on the Claude Code login; it waits while a chat is answering.
+    try:
+        from .learning.daily import start_scheduler
+
+        def _chat_running() -> bool:
+            from . import server
+
+            return bool(server._RUN_CANCEL_EVENTS)
+
+        if not args.reload and start_scheduler(_chat_running) is not None:
+            print(f"practice memory: daily run at or after {settings.learning_hour:02d}:00", flush=True)
+    except Exception as exc:  # noqa: BLE001 — never block startup
+        print(f"warning: the practice-memory scheduler did not start: {exc}", flush=True)
     uvicorn.run(
         "legal_helper.server:app",
         host=args.host,

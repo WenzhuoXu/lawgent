@@ -736,6 +736,17 @@ export function sseEventToChunks(
       return out;
     }
 
+    case "steer_delivered": {
+      // A message the user sent mid-turn, read by the agent at a tool
+      // boundary: a step of the chain where it landed.
+      out.push({
+        type: "data-steer",
+        id: `steer-${state.toolSeq.size}-${String(p.text ?? "").slice(0, 24)}`,
+        data: { text: String(p.text ?? "") },
+      });
+      return out;
+    }
+
     case "context_compaction": {
       out.push({
         type: "data-compaction",
@@ -800,7 +811,12 @@ export function sseEventToChunks(
             percent: l.percent as number | null | undefined,
             resetsAt: l.resets_at as string | null | undefined,
             severity: l.severity as string | undefined,
-            isActive: l.is_active as boolean | undefined,
+            // events logged before scope_model existed carry only `scope`
+            scopeModel:
+              (l.scope_model as string | null | undefined) ??
+              (l.scope as { model?: { display_name?: string } | null } | null | undefined)?.model?.display_name ??
+              null,
+            applies: l.applies as boolean | undefined,
           })),
         },
       });
@@ -845,6 +861,23 @@ export function sseEventToChunks(
           url: p.url,
           origin: p.origin,
           messageId: p.message_id,
+          viewUrl: p.view_url as string | undefined,
+        },
+      });
+      return out;
+    }
+
+    case "page_preview": {
+      // A page written mid-turn; one part per file, replaced on each rewrite.
+      const path = (p.path as string) ?? (p.filename as string);
+      out.push({
+        type: "data-pagePreview",
+        id: `page:${path}`,
+        data: {
+          filename: p.filename as string,
+          path,
+          viewUrl: p.view_url as string,
+          rev: String(p.rev ?? ""),
         },
       });
       return out;

@@ -1,102 +1,126 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/*
- * Legal Helper — "Counsel" design tokens.
- * Two themes only: paper (light, :root) and ink (dark, .dark).
- * Warm neutrals, single terracotta accent; semantic green/amber/red reserved
- * for citation-audit verdicts + run states. Values are shadcn/ui variables so
- * Vercel AI Elements reads them directly. WCAG 2.2 AA on all text pairs.
- */
-
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Legal Helper design tokens: Google's GM3 colour roles as Gemini and
+ * Workspace ship them (blue primary 40/80, five surface-container tiers),
+ * Google Sans Flex, Material 3 Expressive radii and springs. Variable names are
+ * shadcn/ui's so AI Elements and the ui/ primitives read them unchanged.
+ * Semantic ok / review / dnf stay reserved for citation verdicts and run
+ * states; the gradient marks the agent working and nothing else.
+ */
 :root {
-  --radius: 0.75rem;
+  --radius: 1rem;
 
-  /* ---- paper (light) ---- */
-  --background: #faf9f5;
-  --foreground: #141413;
+  --background: #ffffff;
+  --foreground: #1f1f1f;
   --card: #ffffff;
-  --card-foreground: #141413;
+  --card-foreground: #1f1f1f;
   --popover: #ffffff;
-  --popover-foreground: #141413;
+  --popover-foreground: #1f1f1f;
 
-  --primary: #c96442;
+  --primary: #0b57d0;
   --primary-foreground: #ffffff;
-  --secondary: #f1ece3;
-  --secondary-foreground: #3d3d3a;
-  --muted: #f1ece3;
-  --muted-foreground: #6c6a64;
-  --accent: #ede5d8;
-  --accent-foreground: #3d3d3a;
-  --destructive: #b13a3a;
+  --primary-container: #d3e3fd;
+  --on-primary-container: #0842a0;
+  --secondary: #f0f4f9;
+  --secondary-foreground: #1f1f1f;
+  --secondary-container: #c2e7ff;
+  --on-secondary-container: #004a77;
+  --muted: #f0f4f9;
+  --muted-foreground: #444746;
+  --accent: #e9eef6;
+  --accent-foreground: #1f1f1f;
+  --destructive: #b3261e;
   --destructive-foreground: #ffffff;
 
-  --border: #e6dfd8;
-  --input: #e6dfd8;
-  --ring: #c96442;
+  --border: #e1e3e1;
+  --input: #c4c7c5;
+  --ring: #0b57d0;
 
-  /* app-specific surfaces / semantics (referenced by our components) */
-  --panel: #f5f0e8;
-  --tool-surface: #f1ece3;
-  --text-secondary: #3d3d3a;
-  --text-faint: #8f8c84;
-  --ok: #3e7d52;
-  --ok-tint: #e4efe6;
-  --review: #9a7410;
-  --review-tint: #f7edd4;
-  --dnf: #b13a3a;
-  --dnf-tint: #f7e1e1;
+  /* surface containers, lowest → highest */
+  --surface-low: #f8fafd;
+  --surface: #f0f4f9;
+  --surface-high: #e9eef6;
+  --surface-highest: #dde3ea;
+  --surface-bright: #ffffff;
 
-  --font-sans: Inter, ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  --font-serif: "Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", serif;
-  --font-mono: "JetBrains Mono", ui-monospace, Menlo, "Noto Sans Mono CJK SC", monospace;
+  --panel: #f0f4f9;
+  --tool-surface: #f0f4f9;
+  --text-secondary: #444746;
+  --text-faint: #747775;
+  --ok: #146c2e;
+  --ok-tint: #c4eed0;
+  --review: #9a4600;
+  --review-tint: #ffede1;
+  --dnf: #b3261e;
+  --dnf-tint: #f9dedc;
+
+  --agent-gradient: linear-gradient(100deg, #4285f4 0%, #9b72cb 55%, #d96570 100%);
+  --elevation-1: 0 1px 2px rgb(68 71 70 / 0.08), 0 2px 8px -2px rgb(68 71 70 / 0.16);
+  --elevation-2: 0 6px 24px rgb(0 0 0 / 0.16);
+
+  --font-sans: "Google Sans Flex", "Google Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: "Noto Serif SC", "Songti SC", Georgia, serif;
+  --font-mono: "Google Sans Code", ui-monospace, Menlo, "Noto Sans Mono CJK SC", monospace;
+
+  /* Material 3 Expressive springs (damping ratio / stiffness), rendered to
+   * linear(): spatial fast 0.6/800, spatial default 0.8/380, effects 1/1600. */
+  --spring-fast: linear(0, 0.051, 0.176, 0.337, 0.508, 0.668, 0.805, 0.915, 0.996, 1.05, 1.081, 1.094, 1.093, 1.084, 1.07, 1.054, 1.038, 1.024, 1.012, 1.003, 0.997, 0.993, 0.991, 0.991, 0.992, 0.993, 0.994, 0.996, 1);
+  --spring-fast-d: 340ms;
+  --spring: linear(0, 0.033, 0.113, 0.219, 0.334, 0.45, 0.557, 0.654, 0.737, 0.806, 0.863, 0.908, 0.942, 0.968, 0.986, 0.999, 1.007, 1.012, 1.015, 1.015, 1.015, 1.013, 1.012, 1.01, 1.008, 1.007, 1.005, 1.004, 1);
+  --spring-d: 396ms;
+  --ease-effects: cubic-bezier(0.2, 0, 0, 1);
 }
 
 .dark {
-  /* ---- ink (dark) ---- */
-  --background: #181715;
-  --foreground: #faf9f5;
-  --card: #1f1e1b;
-  --card-foreground: #faf9f5;
-  --popover: #252320;
-  --popover-foreground: #faf9f5;
+  --background: #131314;
+  --foreground: #e3e3e3;
+  --card: #1e1f20;
+  --card-foreground: #e3e3e3;
+  --popover: #282a2c;
+  --popover-foreground: #e3e3e3;
 
-  --primary: #c96442;
-  --primary-foreground: #ffffff;
-  --secondary: #211f1c;
-  --secondary-foreground: #d6d3cc;
-  --muted: #211f1c;
-  --muted-foreground: #a09d96;
-  --accent: #2b2825;
-  --accent-foreground: #d6d3cc;
-  --destructive: #e06c6c;
-  --destructive-foreground: #181715;
+  --primary: #a8c7fa;
+  --primary-foreground: #062e6f;
+  --primary-container: #1f3760;
+  --on-primary-container: #d3e3fd;
+  --secondary: #1e1f20;
+  --secondary-foreground: #e3e3e3;
+  --secondary-container: #004a77;
+  --on-secondary-container: #c2e7ff;
+  --muted: #1e1f20;
+  --muted-foreground: #c4c7c5;
+  --accent: #282a2c;
+  --accent-foreground: #e3e3e3;
+  --destructive: #f2b8b5;
+  --destructive-foreground: #601410;
 
-  --border: #34322c;
-  --input: #34322c;
-  --ring: #c96442;
+  --border: #2d2f31;
+  --input: #444746;
+  --ring: #a8c7fa;
 
-  --panel: #1f1e1b;
-  --tool-surface: #211f1c;
-  --text-secondary: #d6d3cc;
-  --text-faint: #7a776f;
-  --ok: #5db872;
-  --ok-tint: #22301f;
-  --review: #d4a017;
-  --review-tint: #332a14;
-  --dnf: #e06c6c;
-  --dnf-tint: #361d1d;
-}
+  --surface-low: #1b1b1b;
+  --surface: #1e1f20;
+  --surface-high: #282a2c;
+  --surface-highest: #333537;
+  --surface-bright: #282a2c;
 
-/* Persona accent override (F9). 修勾 (xiugou) is an opt-in playful voice; per the
- * persona rule it may retint the ACCENT ONLY — never layout, semantics, or legal
- * content. Shifts the terracotta primary/ring to the warmer persona accent
- * (#d97757) in both themes; semantic ok/review/dnf are untouched. */
-:root[data-persona="xiugou"] {
-  --primary: #d97757;
-  --ring: #d97757;
+  --panel: #1e1f20;
+  --tool-surface: #1e1f20;
+  --text-secondary: #c4c7c5;
+  --text-faint: #8e918f;
+  --ok: #6dd58c;
+  --ok-tint: #0f5223;
+  --review: #ffb961;
+  --review-tint: #663e00;
+  --dnf: #f2b8b5;
+  --dnf-tint: #601410;
+
+  --elevation-1: 0 2px 10px -2px rgb(0 0 0 / 0.6);
+  --elevation-2: 0 8px 28px rgb(0 0 0 / 0.5);
 }
 
 /* Map our variables into the Tailwind v4 theme so utilities (bg-background,
@@ -123,6 +147,15 @@
   --color-ring: var(--ring);
 
   --color-panel: var(--panel);
+  --color-primary-container: var(--primary-container);
+  --color-on-primary-container: var(--on-primary-container);
+  --color-secondary-container: var(--secondary-container);
+  --color-on-secondary-container: var(--on-secondary-container);
+  --color-surface-low: var(--surface-low);
+  --color-surface: var(--surface);
+  --color-surface-high: var(--surface-high);
+  --color-surface-highest: var(--surface-highest);
+  --color-surface-bright: var(--surface-bright);
   --color-tool-surface: var(--tool-surface);
   --color-ok: var(--ok);
   --color-review: var(--review);
@@ -161,3 +194,71 @@
     text-autospace: normal;
   }
 }
+
+/* Material Symbols Rounded: one weight and optical size everywhere. */
+.ms {
+  font-family: "Material Symbols Rounded";
+  font-weight: normal;
+  font-style: normal;
+  font-size: 20px;
+  line-height: 1;
+  display: inline-block;
+  flex: none;
+  white-space: nowrap;
+  direction: ltr;
+  font-feature-settings: "liga";
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+  user-select: none;
+}
+.ms-fill { font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 20; }
+
+/* The agent mark: a § that morphs while the agent works (M3 Expressive shape morph). */
+.agent-mark { background: var(--agent-gradient); color: #fff; font-family: var(--font-serif); }
+.agent-mark.working { animation: agent-morph 2.4s ease-in-out infinite; }
+.agent-mark.working > span { display: inline-block; animation: agent-spin 2.4s linear infinite reverse; }
+@keyframes agent-morph {
+  0% { border-radius: 50%; transform: rotate(0); }
+  25% { border-radius: 38% 62% 55% 45% / 48% 40% 60% 52%; transform: rotate(90deg); }
+  50% { border-radius: 30%; transform: rotate(180deg); }
+  75% { border-radius: 55% 45% 38% 62% / 40% 58% 42% 60%; transform: rotate(270deg); }
+  100% { border-radius: 50%; transform: rotate(360deg); }
+}
+@keyframes agent-spin { to { transform: rotate(360deg); } }
+.text-agent-gradient { background: var(--agent-gradient); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* Press feedback: pill buttons tighten their corners (shape morph). */
+.press { transition: border-radius var(--spring-fast-d) var(--spring-fast), transform var(--spring-fast-d) var(--spring-fast), background-color 0.2s var(--ease-effects); }
+.press:active:not(:disabled) { border-radius: 12px; transform: scale(0.97); }
+
+.enter-spring { animation: enter-spring var(--spring-d) var(--spring) both; }
+@keyframes enter-spring { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-mark.working, .agent-mark.working > span, .enter-spring { animation: none; }
+}
+
+/* "Working" text: a light sweep across the label (as Gemini's thinking label). */
+.lh-shimmer {
+  background: linear-gradient(-65deg, var(--muted-foreground) 40%, var(--background) 50%, var(--muted-foreground) 60%);
+  background-size: 400% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lh-shimmer 2s linear infinite;
+}
+@keyframes lh-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .lh-shimmer { animation: none; color: var(--muted-foreground); background: none; } }
+
+/* An indeterminate bar: work of unknown size, still moving. */
+.lh-indeterminate { animation: lh-indeterminate 1.4s var(--ease-effects) infinite; }
+@keyframes lh-indeterminate { from { left: -35%; } to { left: 100%; } }
+.lh-shimmer-strong {
+  background: linear-gradient(-65deg, var(--foreground) 40%, var(--muted-foreground) 50%, var(--foreground) 60%);
+  background-size: 400% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lh-shimmer 2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .lh-shimmer-strong { animation: none; color: var(--foreground); background: none; } }

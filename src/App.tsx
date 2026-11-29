@@ -1,25 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UIMessage } from "ai";
-import { Info, Loader2, Menu } from "lucide-react";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { RenderMessageParts } from "@/components/parts/renderMessageParts";
 import { MessageActions } from "@/components/parts/MessageActions";
-import { AuditItemRows, SourceRows } from "@/components/parts/CitationRows";
-import { splitSources, parseSourcesTable } from "@/components/parts/SourcesList";
-import { rewriteSandboxHref } from "@/lib/artifacts";
+import { PreviewPane } from "@/components/layout/PreviewPane";
 import { Sidebar } from "@/components/layout/Sidebar";
-import { Composer } from "@/components/controls/Composer";
+import { PagePreviewContext, usePagePreviewState } from "@/lib/pagePreview";
+import { Composer, type Queued } from "@/components/controls/Composer";
 import { SettingsDialog } from "@/components/controls/SettingsDialog";
+import { Icon } from "@/components/ui/icon";
+import { AgentMark } from "@/components/ui/agent-mark";
 import { client } from "@/api/client";
 import { useChatSessions, useActiveChat } from "@/hooks/useChatSessions";
-import { displayToolName, isSourceRetrievalTool } from "@/lib/toolLabels";
-import { answerText, type MessagePart } from "@/lib/foldChunks";
-import type { AuditData, UsageData } from "@/lib/dataParts";
-import { formatDuration } from "@/lib/utils";
+import type { MessagePart } from "@/lib/foldChunks";
+import type { SteerData } from "@/lib/dataParts";
+import { cn } from "@/lib/utils";
 import { useTheme } from "@/hooks/useTheme";
-import { personaCopy, DISCLAIMER, TASK_CHIPS } from "@/persona/persona";
-import type { ChatSettings, ChatSummary, RuntimeOptions } from "@/types/chat";
+import { t } from "@/i18n";
+import type { ChatSettings, ChatSummary, PlanLimit, RuntimeOptions } from "@/types/chat";
+import type { HomeCard, HomePage } from "@/types/learning";
 
 const DEFAULT_SETTINGS: ChatSettings = {
   provider: "claude_code",
@@ -30,20 +30,35 @@ const DEFAULT_SETTINGS: ChatSettings = {
   enable_web_fetch: true,
 };
 
+const MINI_KEY = "legal-helper-rail-mini";
+
+function readMini(): boolean {
+  try {
+    return localStorage.getItem(MINI_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
-  const { theme, setTheme, persona, setPersona } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [runtime, setRuntime] = useState<RuntimeOptions | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_SETTINGS);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [mini, setMini] = useState(readMini);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // Composer prefill seed (n forces re-apply even for the same text).
   const [prefill, setPrefill] = useState<{ text: string; n: number }>({ text: "", n: 0 });
+  const [quote, setQuote] = useState<string | null>(null);
+  // Messages sent while a turn runs, per chat, until the agent reads them.
+  const [queued, setQueued] = useState<Record<string, Queued[]>>({});
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  // Chats whose turn finished while another chat was on screen.
+  const [unreadIds, setUnreadIds] = useState<Set<string>>(new Set());
+  const [home, setHome] = useState<HomePage>({});
+  const [plan, setPlan] = useState<PlanLimit | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-
-  const copy = useMemo(() => personaCopy(persona), [persona]);
 
   const sessions = useChatSessions({
     getSettings: () => settingsRef.current,
@@ -53,33 +68,86 @@ export default function App() {
     },
   });
   const { activeId } = sessions;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  useEffect(() => {
+    if (activeId) setUnreadIds((u) => (u.has(activeId) ? new Set([...u].filter((x) => x !== activeId)) : u));
+  }, [activeId]);
+
+  // The front page (the daily run's cards and follow-ups) and the plan's usage.
+  useEffect(() => {
+    client.home().then((h) => setHome(h ?? {})).catch(() => {});
+  }, []);
+  const loadPlan = useCallback(() => {
+    client
+      .usage()
+      .then((u) => {
+        const limits = (u.subscription?.limits ?? []).filter((l) => l.applies !== false && typeof l.percent === "number");
+        setPlan(limits.sort((x, y) => (y.percent ?? 0) - (x.percent ?? 0))[0] ?? null);
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadPlan();
+    const id = window.setInterval(loadPlan, 5 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [loadPlan]);
   const chat = useActiveChat(sessions.activeChat);
 
-  // Bootstrap runtime options + chat list.
+  const preview = usePagePreviewState(
+    useCallback((text: string, ask?: boolean) => {
+      setQuote(text);
+      if (ask) setPrefill((p) => ({ text: t.pane.askSourcePrompt, n: p.n + 1 }));
+    }, []),
+  );
+  const resetPreview = preview.reset;
+  useEffect(() => resetPreview(), [activeId, resetPreview]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MINI_KEY, mini ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [mini]);
+
   useEffect(() => {
     client.runtimeOptions().then((r) => {
       setRuntime(r);
-      // Backend defaults (e.g. gpt-6.1-sol) win over the hardcoded frontend
-      // fallback; this runs once on mount before any user change.
       setSettings((s) => ({ ...DEFAULT_SETTINGS, ...s, ...r.defaults }));
     });
     client.listChats().then((r) => setChats(r.chats ?? []));
   }, []);
 
-  // When the viewed chat finishes streaming, refresh the sidebar so a newly
-  // created chat appears. The title and memory summary are written by a
-  // background worker after the stream closes (the user is released at
-  // `done`), so look again a few times while it runs.
+  // Chats answering in the background show a live indicator in the rail.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = sessions.runningIds();
+      setRunningIds((prev) => {
+        if (prev.size === next.size && [...next].every((x) => prev.has(x))) return prev;
+        const finished = [...prev].filter((x) => !next.has(x) && x !== activeIdRef.current);
+        if (finished.length) setUnreadIds((u) => new Set([...u, ...finished]));
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sessions.runningIds]);
+
+  const busy = chat.status === "streaming" || chat.status === "submitted";
+
+  // When a turn ends: refresh the chat list (the title is written after the
+  // stream closes), and send what was queued but never read as the next message.
   const prevStatusRef = useRef<string>("");
   useEffect(() => {
-    if (prevStatusRef.current && prevStatusRef.current !== "ready" && chat.status === "ready") {
+    const was = prevStatusRef.current;
+    prevStatusRef.current = chat.status;
+    if (was && was !== "ready" && chat.status === "ready") {
       const refresh = () => client.listChats().then((r) => setChats(r.chats ?? []));
       refresh();
+      loadPlan();
       const timers = [3000, 8000, 15000].map((ms) => window.setTimeout(refresh, ms));
-      prevStatusRef.current = chat.status;
-      return () => timers.forEach((t) => window.clearTimeout(t));
+      return () => timers.forEach((x) => window.clearTimeout(x));
     }
-    prevStatusRef.current = chat.status;
   }, [chat.status]);
 
   const openChat = useCallback(
@@ -93,22 +161,19 @@ export default function App() {
   );
 
   const newChat = useCallback(async () => {
-    // A new chat starts from the server's defaults, not from the settings of
-    // the chat viewed last.
     const fresh = { ...DEFAULT_SETTINGS, ...(runtime?.defaults ?? {}) };
     settingsRef.current = fresh;
     setSettings(fresh);
     const id = await sessions.create();
-    setChats((c) => [{ id, title: "新对话", created_at: "", updated_at: "" }, ...c.filter((x) => x.id !== id)]);
+    setChats((c) => [{ id, title: t.newChat, created_at: "", updated_at: "" }, ...c.filter((x) => x.id !== id)]);
     setDrawerOpen(false);
+    return id;
   }, [sessions, runtime]);
 
-  const busy = chat.status === "streaming" || chat.status === "submitted";
+  const ensureChat = useCallback(async () => activeId ?? (await newChat()), [activeId, newChat]);
 
-  const handleSend = useCallback(
+  const sendNow = useCallback(
     async (text: string, attachmentPaths: string[]) => {
-      // Registering the Chat instance is synchronous inside create(), so the
-      // viewed instance is already correct before we sendMessage — no race.
       let target = sessions.activeChat;
       if (!target) {
         const id = await sessions.create();
@@ -124,382 +189,351 @@ export default function App() {
     [sessions],
   );
 
+  const handleSend = useCallback(
+    async (text: string, attachmentPaths: string[]) => {
+      if (busy && activeId && !attachmentPaths.length) {
+        const item: Queued = { id: `${Date.now()}`, text, state: "pending" };
+        setQueued((q) => ({ ...q, [activeId]: [...(q[activeId] ?? []), item] }));
+        const r = await client.steer(activeId, text).catch(() => ({ accepted: false }));
+        if (!r.accepted) {
+          setQueued((q) => ({
+            ...q,
+            [activeId]: (q[activeId] ?? []).map((x) => (x.id === item.id ? { ...x, state: "next" } : x)),
+          }));
+        }
+        return;
+      }
+      await sendNow(text, attachmentPaths);
+    },
+    [busy, activeId, sendNow],
+  );
+
+  const takeBack = useCallback(
+    (item: Queued) => {
+      if (!activeId) return;
+      setQueued((q) => ({ ...q, [activeId]: (q[activeId] ?? []).filter((x) => x.id !== item.id) }));
+      if (item.state === "pending") client.unsteer(activeId, item.text).catch(() => {});
+    },
+    [activeId],
+  );
+
   const activeChat = chats.find((c) => c.id === activeId) ?? null;
   const hasMessages = chat.messages.length > 0;
-
   const lastAssistant = [...chat.messages].reverse().find((m) => m.role === "assistant");
+  const lastParts = (lastAssistant?.parts as unknown as MessagePart[] | undefined) ?? [];
 
-  // Sidebar Context ring: fill = last turn's prompt tokens over the current
-  // model's context window (percent + ring only, no cost — per decision).
-  const usage = (
-    (lastAssistant?.parts as unknown as MessagePart[] | undefined)?.find(
-      (p) => p.type === "data-usage",
-    ) as { data: UsageData } | undefined
-  )?.data;
-  const maxTokens =
-    runtime?.context_windows?.[settings.model] ?? runtime?.default_context_window ?? 0;
-  const usedTokens = usage?.contextTokens ?? 0;
+  // A queued message disappears once the agent has read it.
+  const delivered = useMemo(
+    () =>
+      new Set(
+        lastParts.filter((p) => p.type === "data-steer").map((p) => (p as unknown as { data: SteerData }).data.text.trim()),
+      ),
+    [lastParts],
+  );
+  const myQueue = (activeId ? queued[activeId] : undefined) ?? [];
+  useEffect(() => {
+    if (!activeId || !myQueue.some((x) => delivered.has(x.text.trim()))) return;
+    setQueued((q) => ({ ...q, [activeId]: (q[activeId] ?? []).filter((x) => !delivered.has(x.text.trim())) }));
+  }, [activeId, delivered, myQueue]);
+
+  // Never read before the turn ended: send it as the next message.
+  useEffect(() => {
+    if (busy || !activeId || !myQueue.length) return;
+    const text = myQueue.map((x) => x.text).join("\n\n");
+    setQueued((q) => ({ ...q, [activeId]: [] }));
+    sendNow(text, []);
+  }, [busy, activeId, myQueue, sendNow]);
+
+
+  const composer = (
+    <Composer
+      runtime={runtime}
+      settings={settings}
+      setSettings={setSettings}
+      busy={busy}
+      onSend={handleSend}
+      onStop={() => chat.stop()}
+      chatId={activeId}
+      ensureChat={ensureChat}
+      prefill={prefill}
+      queued={myQueue}
+      onTakeBack={takeBack}
+      quote={quote}
+      onClearQuote={() => setQuote(null)}
+      hasMessages={hasMessages}
+    />
+  );
 
   return (
-    <div
-      className={
-        inspectorOpen
-          ? "grid h-dvh grid-cols-1 md:grid-cols-[288px_minmax(0,1fr)_360px]"
-          : "grid h-dvh grid-cols-1 md:grid-cols-[288px_minmax(0,1fr)]"
-      }
-    >
-      <Sidebar
-        chats={chats}
-        activeId={activeId}
-        onOpen={openChat}
-        onNew={newChat}
-        onRename={(id, title) => client.patchChat(id, { title }).then(() => client.listChats().then((r) => setChats(r.chats ?? [])))}
-        onDelete={(id) => client.deleteChat(id).then(() => setChats((c) => c.filter((x) => x.id !== id)))}
-        copy={copy}
-        onOpenSettings={() => setSettingsOpen(true)}
-        open={drawerOpen}
-        usedTokens={usedTokens}
-        maxTokens={maxTokens}
-      />
-
-      <main className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-background">
-        <header className="flex h-[52px] items-center gap-3 border-b px-4">
-          <button className="md:hidden" onClick={() => setDrawerOpen(true)} aria-label="Open chats">
-            <Menu className="size-5" />
-          </button>
-          <span className="truncate font-semibold text-sm">{activeChat?.title ?? "新对话"}</span>
-          <span className="ml-auto rounded-full border px-2.5 py-1 text-xs text-muted-foreground">
-            ⛨ {DISCLAIMER}
-          </span>
-          <button
-            className={`rounded-md p-1.5 transition-colors ${inspectorOpen ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}
-            onClick={() => setInspectorOpen((v) => !v)}
-            aria-label="运行详情 / Run details"
-            title="运行详情 / Run details"
-          >
-            <Info className="size-4" />
-          </button>
-        </header>
-
-        <Conversation className="min-h-0 flex-1">
-          <ConversationContent className="mx-auto w-full max-w-3xl px-4 py-6">
-            {!hasMessages ? (
-              <WelcomeScreen copy={copy} onPick={(prompt, skill) => {
-                // Prefill the composer (do NOT auto-send) — the chips are
-                // inspiration; the user edits before sending.
-                if (skill) setSettings((s) => ({ ...s, skill_hint: skill }));
-                setPrefill({ text: prompt, n: prefill.n + 1 });
-              }} />
-            ) : (
-              chat.messages.map((m, idx) => {
-                const isLast = idx === chat.messages.length - 1;
-                return (
-                  <Message key={m.id} from={m.role}>
-                    <MessageContent>
-                      {m.role === "assistant" ? (
-                        <>
-                          <RenderMessageParts
-                            parts={m.parts as unknown as MessagePart[]}
-                            isStreaming={busy && isLast}
-                          />
-                          {!busy || !isLast ? (
-                            <MessageActions
-                              chatId={activeId}
-                              messageId={m.id}
-                              parts={m.parts as unknown as MessagePart[]}
-                              onRegenerate={isLast ? () => chat.regenerate() : undefined}
-                            />
-                          ) : null}
-                        </>
-                      ) : (
-                        <UserBubble parts={m.parts as unknown as MessagePart[]} />
-                      )}
-                    </MessageContent>
-                  </Message>
-                );
-              })
-            )}
-            {/* Pre-first-event placeholder: the gap between send and the first
-                backend event. Without this the user stares at nothing after
-                sending. */}
-            {busy && chat.messages[chat.messages.length - 1]?.role === "user" ? (
-              <Message from="assistant">
-                <MessageContent>
-                  <div className="flex items-center gap-2 rounded-lg bg-tool-surface px-3 py-2 font-mono text-xs text-content-secondary">
-                    <Loader2 className="size-3.5 animate-spin text-primary" />
-                    <span>连接中，正在分析问题… / Connecting…</span>
-                  </div>
-                </MessageContent>
-              </Message>
-            ) : null}
-          </ConversationContent>
-        </Conversation>
-
-        <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-4">
-          <Composer
-            runtime={runtime}
-            settings={settings}
-            setSettings={setSettings}
-            busy={busy}
-            onSend={handleSend}
-            onStop={() => chat.stop()}
-            placeholder={copy.placeholder}
-            chatId={activeId}
-            prefill={prefill}
-          />
-        </div>
-      </main>
-
-      {inspectorOpen && (
-        <Inspector
-          parts={(lastAssistant?.parts as unknown as MessagePart[]) ?? []}
-          onClose={() => setInspectorOpen(false)}
+    <PagePreviewContext.Provider value={preview}>
+      <div
+        className={cn(
+          "grid h-dvh grid-cols-1 transition-[grid-template-columns] duration-[var(--spring-d)] ease-[var(--spring)]",
+          mini ? "md:grid-cols-[72px_minmax(0,1fr)]" : "md:grid-cols-[272px_minmax(0,1fr)]",
+          preview.open && (mini ? "lg:grid-cols-[72px_minmax(0,1fr)_minmax(0,46%)]" : "lg:grid-cols-[272px_minmax(0,1fr)_minmax(0,44%)]"),
+        )}
+      >
+        <Sidebar
+          chats={chats}
+          activeId={activeId}
+          runningIds={runningIds}
+          onOpen={openChat}
+          onNew={newChat}
+          onRename={(id, title) =>
+            client.patchChat(id, { title }).then(() => client.listChats().then((r) => setChats(r.chats ?? [])))
+          }
+          onDelete={(id) => client.deleteChat(id).then(() => setChats((c) => c.filter((x) => x.id !== id)))}
+          onOpenSettings={() => setSettingsOpen(true)}
+          open={drawerOpen}
+          mini={mini}
+          onToggleMini={() => setMini((v) => !v)}
+          onCloseDrawer={() => setDrawerOpen(false)}
+          unreadIds={unreadIds}
+          attention={home.attention ?? []}
+          plan={plan}
         />
-      )}
 
-      {drawerOpen && (
-        <div className="fixed inset-0 z-20 bg-black/40 md:hidden" onClick={() => setDrawerOpen(false)} />
-      )}
-
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        runtime={runtime}
-        settings={settings}
-        setSettings={setSettings}
-        theme={theme}
-        setTheme={setTheme}
-        persona={persona}
-        setPersona={setPersona}
-      />
-    </div>
-  );
-}
-
-type InspectorTab = "run" | "sources" | "files";
-
-const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
-  { id: "run", label: "运行 Run" },
-  { id: "sources", label: "来源 Sources" },
-  { id: "files", label: "文件 Files" },
-];
-
-function Inspector({ parts, onClose }: { parts: MessagePart[]; onClose: () => void }) {
-  const [tab, setTab] = useState<InspectorTab>("run");
-
-  const tools = parts.filter((p) => p.type.startsWith("tool-")) as Array<{
-    type: string;
-    state: string;
-    input?: unknown;
-    output?: unknown;
-  }>;
-  const sourceTools = parts.filter(
-    (p) => p.type.startsWith("tool-") && isSourceRetrievalTool(p.type.replace(/^tool-/, "")),
-  );
-  const artifacts = parts.filter((p) => p.type === "data-artifact");
-
-  const usage = (parts.find((p) => p.type === "data-usage") as { data: UsageData } | undefined)?.data;
-  const audit = (parts.find((p) => p.type === "data-audit") as { data: AuditData } | undefined)?.data;
-  const auditItems = audit?.items ?? [];
-
-  // Parsed prose sources (资料来源 table) — the full citation list for 来源 tab.
-  const answer = answerText(parts);
-  const proseSources = (() => {
-    const { sources } = splitSources(answer);
-    return sources ? parseSourcesTable(sources) : null;
-  })();
-
-  const turnMeta = [
-    usage?.durationMs != null ? `用时 ${formatDuration(usage.durationMs)}` : null,
-    usage?.model ?? null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <aside className="hidden h-dvh min-h-0 min-w-0 flex-col overflow-hidden border-l bg-panel md:flex">
-      <div className="flex h-10 shrink-0 items-center border-b px-2">
-        {INSPECTOR_TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`relative flex h-full items-center px-3.5 text-[13px] transition-colors ${
-              tab === t.id
-                ? "font-semibold text-foreground after:absolute after:inset-x-2.5 after:-bottom-px after:h-0.5 after:bg-primary"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-        <button
-          className="ml-auto self-center pr-2 text-muted-foreground hover:text-foreground"
-          onClick={onClose}
-          aria-label="Close"
-        >
-          ✕
-        </button>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 text-sm">
-        {turnMeta ? <div className="font-mono text-[11.5px] text-content-faint">{turnMeta}</div> : null}
-
-        {tab === "run" ? (
-          <>
-            <div className="grid grid-cols-3 gap-2">
-              <Stat label="工具调用" value={tools.length} />
-              <Stat label="来源" value={sourceTools.length} />
-              <Stat label="文件" value={artifacts.length} />
-            </div>
-            <div>
-              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                工具轨迹 / Tool trace
-              </div>
-              {tools.length === 0 ? (
-                <p className="text-xs text-content-faint">本轮暂无工具调用 / No tool calls this turn</p>
-              ) : (
-                <ul className="flex flex-col gap-1.5">
-                  {tools.map((t, i) => (
-                    <li
-                      key={i}
-                      className="flex items-center gap-2 rounded-md bg-tool-surface px-2.5 py-1.5 font-mono text-xs text-content-secondary"
-                    >
-                      <span
-                        className={
-                          t.state === "output-available"
-                            ? "text-[var(--ok)]"
-                            : t.state === "output-error"
-                              ? "text-[var(--dnf)]"
-                              : "text-primary"
-                        }
-                      >
-                        {t.state === "output-available" ? "✓" : t.state === "output-error" ? "✕" : "◐"}
-                      </span>
-                      {displayToolNameForType(t.type)}
-                    </li>
-                  ))}
-                </ul>
+        <main className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-background">
+          <header className="flex h-14 shrink-0 items-center gap-2 pl-4 pr-3">
+            <button
+              className="press flex size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/[0.08] md:hidden"
+              onClick={() => setDrawerOpen(true)}
+              aria-label={t.menu}
+            >
+              <Icon name="menu" />
+            </button>
+            <span className="min-w-0 truncate text-base">{hasMessages ? activeChat?.title ?? "" : ""}</span>
+            <span className="ml-auto hidden whitespace-nowrap rounded-lg border px-2.5 py-0.5 text-xs text-muted-foreground sm:inline">
+              {t.notLegalAdvice}
+            </span>
+            <button
+              className={cn(
+                "press ml-auto flex size-10 shrink-0 items-center justify-center rounded-full transition-colors sm:ml-0",
+                preview.open ? "bg-secondary-container text-on-secondary-container" : "text-muted-foreground hover:bg-foreground/[0.08]",
               )}
-            </div>
-          </>
-        ) : null}
+              onClick={preview.toggle}
+              title={t.previewPane}
+              aria-label={t.previewPane}
+            >
+              <Icon name="dock_to_right" />
+            </button>
+          </header>
 
-        {tab === "sources" ? (
-          auditItems.length || proseSources?.length ? (
-            <div className="flex flex-col gap-3">
-              {auditItems.length ? (
-                <div>
-                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    核验发现 / Flagged
-                  </div>
-                  <AuditItemRows items={auditItems} />
-                </div>
-              ) : null}
-              {proseSources?.length ? (
-                <div>
-                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    引证 / Citations
-                  </div>
-                  <SourceRows rows={proseSources} />
-                </div>
-              ) : null}
+          {!hasMessages ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <Home
+                home={home}
+                composer={composer}
+                onOpenChat={openChat}
+                onPick={(prompt, skill) => {
+                  if (skill) setSettings((s) => ({ ...s, skill_hint: skill }));
+                  setPrefill((p) => ({ text: prompt, n: p.n + 1 }));
+                }}
+              />
             </div>
           ) : (
-            <p className="text-xs text-content-faint">本轮暂无引证 / No citations this turn</p>
-          )
-        ) : null}
+            <>
+              <Conversation className="min-h-0 flex-1">
+                <ConversationContent className="mx-auto w-full max-w-[800px] px-4 py-6 sm:px-6">
+                  {chat.messages.map((m, idx) => {
+                    const isLast = idx === chat.messages.length - 1;
+                    return (
+                      <Message key={m.id} from={m.role}>
+                        <MessageContent>
+                          {m.role === "assistant" ? (
+                            <AssistantTurn streaming={busy && isLast}>
+                              <RenderMessageParts
+                                parts={m.parts as unknown as MessagePart[]}
+                                isStreaming={busy && isLast}
+                                chatId={activeId}
+                              />
+                              {!busy || !isLast ? (
+                                <MessageActions
+                                  chatId={activeId}
+                                  messageId={m.id}
+                                  parts={m.parts as unknown as MessagePart[]}
+                                  onRegenerate={isLast ? () => chat.regenerate() : undefined}
+                                />
+                              ) : null}
+                            </AssistantTurn>
+                          ) : (
+                            <UserBubble parts={m.parts as unknown as MessagePart[]} />
+                          )}
+                        </MessageContent>
+                      </Message>
+                    );
+                  })}
+                </ConversationContent>
+              </Conversation>
+              <div className="mx-auto flex w-full max-w-[800px] shrink-0 flex-col gap-2 px-3 pb-3 sm:px-6">
+                {composer}
+              </div>
+            </>
+          )}
+        </main>
 
-        {tab === "files" ? (
-          artifacts.length ? (
-            <ul className="flex flex-col gap-1.5">
-              {artifacts.map((p, i) => {
-                const a = (p as { data: { filename: string; url: string } }).data;
-                return (
-                  <li key={i}>
-                    <a
-                      href={rewriteSandboxHref(a.url)}
-                      download
-                      className="text-xs text-primary hover:underline"
-                    >
-                      {a.filename}
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="text-xs text-content-faint">本轮暂无生成文件 / No files this turn</p>
-          )
-        ) : null}
+        <PreviewPane parts={lastParts} />
+
+        {drawerOpen && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setDrawerOpen(false)} />}
+
+        <SettingsDialog
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          runtime={runtime}
+          settings={settings}
+          setSettings={setSettings}
+          theme={theme}
+          setTheme={setTheme}
+        />
       </div>
-    </aside>
+    </PagePreviewContext.Provider>
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+/** An answer: the agent's mark beside it, morphing while it works. */
+function AssistantTurn({ streaming, children }: { streaming: boolean; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border bg-card p-2.5">
-      <div className="text-lg font-semibold tabular-nums">{value}</div>
-      <div className="text-[11px] text-muted-foreground">{label}</div>
+    <div className="flex gap-3.5">
+      <AgentMark size={30} working={streaming} className="mt-0.5" />
+      <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
-}
-
-function displayToolNameForType(type: string): string {
-  return displayToolName(type.replace(/^tool-/, ""), "complete");
 }
 
 function UserBubble({ parts }: { parts: MessagePart[] }) {
-  const text = parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
+  const text = parts
+    .filter((p) => p.type === "text")
+    .map((p) => (p as { text: string }).text)
+    .join("");
   const files = parts.filter((p) => p.type === "data-file") as Array<{ data: { path: string } }>;
+  const quoteMatch = text.match(/^> (.+)\n\n([\s\S]*)$/);
   return (
-    <div>
-      <div className="whitespace-pre-wrap">{text}</div>
+    <div className="flex flex-col items-end gap-1.5">
+      {quoteMatch ? (
+        <div className="flex max-w-[85%] items-start gap-1.5 text-[13px] text-muted-foreground">
+          <Icon name="format_quote" size={16} className="mt-0.5 text-primary" />
+          <span className="line-clamp-2">{quoteMatch[1]}</span>
+        </div>
+      ) : null}
+      <div className="whitespace-pre-wrap">{quoteMatch ? quoteMatch[2] : text}</div>
       {files.map((f, i) => (
-        <span key={i} className="mt-1 inline-block rounded-md bg-accent px-2 py-0.5 text-xs text-muted-foreground">
-          📎 {f.data.path.split("/").pop()}
+        <span key={i} className="flex items-center gap-1.5 rounded-xl border bg-background px-2 py-1 text-xs text-muted-foreground">
+          <Icon name="attach_file" size={15} />
+          {f.data.path.split("/").pop()}
         </span>
       ))}
     </div>
   );
 }
 
-function WelcomeScreen({
-  copy,
+/** A front-page card's icon: the Material symbol the built-in cards name,
+ * or one chosen from the card's words (the daily run writes an emoji). */
+function cardIcon(c: HomeCard): string {
+  if (/^[a-z_]+$/.test(c.icon)) return c.icon;
+  const text = `${c.title} ${c.sub} ${c.skill ?? ""}`;
+  if (/contract|合同|审查|review/i.test(text)) return "fact_check";
+  if (/ppt|deck|slide|课件|汇报|演示|讲稿/i.test(text)) return "slideshow";
+  if (/表|excel|sheet|指标|统计|问卷/i.test(text)) return "table_chart";
+  if (/意见|备忘|memo|opinion|报告/i.test(text)) return "article";
+  if (/航|aviation|flight|旅客|承运/i.test(text)) return "flight";
+  if (/法条|检索|statute|search/i.test(text)) return "gavel";
+  return "edit_note";
+}
+
+function Home({
+  home,
+  composer,
   onPick,
+  onOpenChat,
 }: {
-  copy: ReturnType<typeof personaCopy>;
-  /** Prefill the composer (does NOT auto-send) so the user can edit first. */
+  home: HomePage;
+  composer: React.ReactNode;
+  /** Prefill the composer (never auto-send) so the user can edit first. */
   onPick: (prompt: string, skill?: string) => void;
+  onOpenChat: (id: string) => void;
 }) {
+  const cards: HomeCard[] = (home.cards?.length ? home.cards : t.taskChips).slice(0, 4);
+  // Follow-ups tied to a chat sit in the sidebar under "Needs you"; the rest here.
+  const attention = (home.attention ?? []).filter((a) => !a.chat_id).slice(0, 4);
+  const news = home.news ?? [];
+  const hour = new Date().getHours();
+  const hello = t.hello[hour < 12 ? 0 : hour < 18 ? 1 : 2];
+
   return (
-    <div className="mx-auto mt-16 max-w-2xl text-center">
-      <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-xl bg-primary text-xl text-primary-foreground">
-        {copy.avatar}
-      </div>
-      <h2 className="font-serif text-2xl font-semibold">{copy.welcomeTitle}</h2>
-      <p className="mb-1.5 mt-1.5 text-xs text-muted-foreground">{copy.welcomeCaption}</p>
-      <div className="mb-5 flex items-center justify-center gap-2 text-[13px] text-content-secondary">
-        <span className="inline-block h-px w-6 bg-border" />
-        今日灵感 · 可从这些开始，但不止于此 / Inspiration — start here, not limited to
-        <span className="inline-block h-px w-6 bg-border" />
-      </div>
-      <div className="grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
-        {TASK_CHIPS.map((c) => (
-          <button
-            key={c.title}
-            onClick={() => onPick(c.prompt, c.skill)}
-            className="group rounded-2xl border bg-panel p-4 text-left transition-colors hover:border-primary/50"
-            title="点按填入输入框，可在发送前编辑"
-          >
-            <div className="text-lg">{c.icon}</div>
-            <div className="mt-1 font-semibold text-sm">{c.title}</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{c.sub}</div>
-            <div className="mt-2 text-[11px] text-content-faint opacity-0 transition-opacity group-hover:opacity-100">
-              ↳ 填入输入框，可编辑后发送
+    <div className="mx-auto flex w-full max-w-[760px] flex-col px-4 sm:px-6">
+      {/* The first screen: greeting, the composer at its centre, suggestions. */}
+      <div className="flex min-h-[calc(100dvh-56px-24px)] flex-col justify-center gap-[22px] pb-10 pt-6">
+        <h1 className="text-[clamp(30px,4.2vw,44px)] font-medium leading-[1.15] tracking-[-0.02em] [text-wrap:balance]">
+          <span className="text-agent-gradient">{hello}</span>
+          <span className="block text-muted-foreground/70">{t.helloSub}</span>
+        </h1>
+        {composer}
+        <div className="flex flex-wrap gap-2">
+          {cards.map((c) => (
+            <button
+              key={c.title}
+              onClick={() => onPick(c.prompt, c.skill)}
+              className="press flex h-9 max-w-full items-center gap-2 rounded-[10px] border bg-background px-3.5 text-sm text-muted-foreground hover:bg-surface"
+              title={c.sub || t.prefillHint}
+            >
+              <Icon name={cardIcon(c)} size={18} className="text-primary" />
+              <span className="truncate">{c.title}</span>
+            </button>
+          ))}
+        </div>
+        {attention.length ? (
+          <section className="flex flex-col gap-2.5">
+            <h2 className="text-[12.5px] font-medium text-muted-foreground">{t.needsAttention}</h2>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {attention.map((a) => (
+                <button
+                  key={a.title}
+                  className="press flex flex-col gap-1 rounded-2xl bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-high"
+                  onClick={() => (a.chat_id ? onOpenChat(a.chat_id) : a.prompt ? onPick(a.prompt) : undefined)}
+                  title={a.chat_id ? t.openChat : a.prompt ? t.prefillHint : undefined}
+                >
+                  <span className="flex items-start gap-1.5 text-[14.5px] font-medium">
+                    <Icon name="schedule" size={16} className="mt-0.5 text-[var(--review)]" />
+                    <span className="line-clamp-2">{a.title}</span>
+                  </span>
+                  {a.detail ? <span className="line-clamp-2 text-[13px] text-muted-foreground">{a.detail}</span> : null}
+                </button>
+              ))}
             </div>
-          </button>
-        ))}
+          </section>
+        ) : null}
       </div>
+
+      {news.length ? (
+        <section className="flex flex-col gap-1 pb-10">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 className="text-[12.5px] font-medium text-muted-foreground">{home.news_heading || t.todaysNews}</h2>
+            <span className="text-[11px] text-muted-foreground/80">
+              {home.date ? `${t.newsUpdated(home.date)} · ` : ""}
+              {t.newsUnverified}
+            </span>
+          </div>
+          <ul className="flex flex-col">
+            {news.map((n) => (
+              <li key={n.url} className="flex flex-col gap-0.5 rounded-xl px-3 py-2.5 hover:bg-surface-low">
+                <a href={n.url} target="_blank" rel="noreferrer noopener" className="text-sm font-medium hover:text-primary">
+                  {n.title}
+                </a>
+                <span className="text-xs text-muted-foreground">
+                  {[n.source, n.date].filter(Boolean).join(" · ")}
+                  {n.why ? ` — ${n.why}` : ""}
+                </span>
+                <button
+                  className="w-fit text-[11.5px] text-muted-foreground hover:text-primary"
+                  onClick={() => onPick(t.checkNewsPrompt(n.title, n.url))}
+                >
+                  ↳ {t.checkNews}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }

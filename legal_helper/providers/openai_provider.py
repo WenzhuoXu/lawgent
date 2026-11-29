@@ -8,6 +8,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from openai import OpenAI
 
+from .. import steering
 from ..config import Settings
 from ..context import estimate_tokens
 from ..logging_setup import TurnTimer, agent_name_var, log_turn, log_workflow_event, tool_call_id_var
@@ -488,6 +489,10 @@ class OpenAIProvider:
             }
 
         run_tool_calls(names, work, before=before, after=after)
+        note = steering.take_for_author()
+        if note:
+            # A message the user sent mid-turn, read before the next request.
+            outputs.append({"type": "message", "role": "user", "content": [{"type": "input_text", "text": note}]})
         return outputs
 
     # ----- core run paths ---------------------------------------------------

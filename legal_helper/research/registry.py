@@ -25,7 +25,7 @@ from .base import Source, serves
 #: only once it is listed here — after it passes its live health probe — so
 #: an adapter being written never reaches a running server.
 ENABLED_MODULES = frozenset({"cn", "eu", "us", "et", "fr", "eu_curia", "nl", "us_extra", "jp", "kr", "tw", "mo", "qa", "gb", "au", "ca", "hk",
-    "th", "vn", "my", "ph", "sg", "idn", "kh",
+    "th", "vn", "my", "ph", "sg", "idn", "kh", "br",
 })
 
 
@@ -59,6 +59,7 @@ ALIASES = {
     "CAMBODIA": "KH", "柬埔寨": "KH", "QATAR": "QA", "卡塔尔": "QA",
     "FRANCE": "FR", "法国": "FR", "NETHERLANDS": "NL", "荷兰": "NL",
     "ETHIOPIA": "ET", "埃塞俄比亚": "ET",
+    "BRAZIL": "BR", "BRASIL": "BR", "巴西": "BR",
     "INTERNATIONAL": "INTL", "国际": "INTL",
 }
 

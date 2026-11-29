@@ -6,10 +6,12 @@
  * artifacts pin below the answer.
  */
 
-import type { ReactNode } from "react";
-import { Download, FileText } from "lucide-react";
+import { useEffect, useMemo, type ReactNode } from "react";
+import { Icon } from "@/components/ui/icon";
+import { usePagePreview, itemKey, type PreviewItem } from "@/lib/pagePreview";
+import { t } from "@/i18n";
 import { MessageResponse as Response } from "@/components/ai-elements/message";
-import { AuditCard } from "@/components/parts/AuditCard";
+import { AuditBanner, AuditStep } from "@/components/parts/AuditCard";
 import {
   ActivityChain,
   thoughtSections,
@@ -17,6 +19,7 @@ import {
   type ChainStep,
   type ToolPart,
 } from "@/components/parts/ActivityChain";
+import { PageCard } from "@/components/parts/PageCard";
 import { ProcedureCard } from "@/components/parts/ProcedureCard";
 import {
   CompactionNote,
@@ -30,11 +33,14 @@ import { SourcesList, splitSources, parseSourcesTable } from "@/components/parts
 import { rewriteSandboxHref, artifactOrigin } from "@/lib/artifacts";
 import { commentaryFlags, type MessagePart } from "@/lib/foldChunks";
 import type {
+  ArtifactData,
   AuditData,
   CiteCheckData,
   CompactionData,
+  PagePreviewData,
   PhaseData,
   PlanUsageData,
+  SteerData,
   RateLimitData,
   SessionData,
   SpecialistTask,
@@ -51,9 +57,11 @@ const PROCEDURE_TOOLS = new Set(["create_deck", "run_procedure", "Agent", "Task"
 export function RenderMessageParts({
   parts,
   isStreaming,
+  chatId,
 }: {
   parts: MessagePart[];
   isStreaming: boolean;
+  chatId?: string | null;
 }) {
   // Everything renders in stream order with STABLE keys so React never
   // remounts mid-stream. A sub-agent's rows render inside the tool part that
@@ -75,6 +83,14 @@ export function RenderMessageParts({
   const auditPart = parts.find((p) => p.type === "data-audit") as DataPart | undefined;
   const citeCheckPart = parts.find((p) => p.type === "data-citeCheck") as DataPart | undefined;
   const artifactParts = parts.filter((p) => p.type === "data-artifact") as DataPart[];
+  // Pages written mid-turn; once the turn registers the file, its artifact
+  // card takes over.
+  const registeredPages = new Set(
+    artifactParts.map((p) => (p.data as ArtifactData).viewUrl).filter(Boolean),
+  );
+  const livePages = (parts.filter((p) => p.type === "data-pagePreview") as DataPart[])
+    .map((p) => p.data as PagePreviewData)
+    .filter((d) => d.viewUrl && !registeredPages.has(d.viewUrl));
   const phasePart = parts.find((p) => p.type === "data-phase") as DataPart | undefined;
   const phase = (phasePart?.data as PhaseData | null) ?? null;
   const usageData = (parts.find((p) => p.type === "data-usage") as DataPart | undefined)?.data as
@@ -101,6 +117,8 @@ export function RenderMessageParts({
   // that follow it hang under that step; a sub-agent call is a step itself.
   const steps: ChainStep[] = [];
   const body: ReactNode[] = [];
+  let sourcesMd: string | null = null;
+  let sourceRows: ReturnType<typeof parseSourcesTable> = null;
   const openStep = (): Extract<ChainStep, { kind: "thought" }> => {
     const last = steps.at(-1);
     if (last && last.kind === "thought") return last;
@@ -110,7 +128,16 @@ export function RenderMessageParts({
   };
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    if (p.type === "reasoning") {
+    if (p.type === "data-steer") {
+      // A message the user sent mid-turn, where the agent read it.
+      steps.push({
+        key: `steer-${i}`,
+        kind: "thought",
+        title: `↳ ${t.steerDelivered}`,
+        body: ((p as DataPart).data as SteerData).text,
+        tools: [],
+      });
+    } else if (p.type === "reasoning") {
       const text = (p as Extract<MessagePart, { type: "reasoning" }>).text;
       thoughtSections(text || "").forEach((sec, j) => {
         steps.push({ key: `rsn-${i}-${j}`, kind: "thought", title: sec.title, body: sec.body, tools: [] });
@@ -154,24 +181,53 @@ export function RenderMessageParts({
         continue;
       }
       const { body: prose, sources } = splitSources(text);
-      const sourceRows = sources ? parseSourcesTable(sources) : null;
+      const rows = sources ? parseSourcesTable(sources) : null;
+      if (rows) {
+        sourcesMd = sources ?? null;
+        sourceRows = rows;
+      }
       // Answers cite inline with full links, so the body renders as-is; the
-      // sources section below it renders as a list with status dots.
-      const proseText = rewriteLinks(sourceRows ? prose : text);
+      // sources section renders after the files, as a list with status badges.
+      const proseText = rewriteLinks(rows ? prose : text);
       body.push(
-        <div key={`txt-${i}`}>
+        <div key={`txt-${i}`} className="text-[15.5px] leading-[1.7]">
           <Response className="prose-cjk" animated isAnimating={isStreaming}>
             {proseText}
           </Response>
-          {sourceRows ? <SourcesList markdown={sources!} /> : null}
         </div>,
       );
     }
     // citeCheck/audit/artifact handled below as pinned slots.
   }
 
+  // The audit is the chain's last step: what was checked, chip by chip.
+  const audit = auditPart?.data as AuditData | undefined;
+  const citeCheck = citeCheckPart?.data as CiteCheckData | null | undefined;
+  if ((audit && !audit.skipped) || citeCheck) {
+    steps.push({
+      key: "audit",
+      kind: "agent",
+      running: Boolean(citeCheck && !audit && isStreaming),
+      node: <AuditStep audit={audit} citeCheck={citeCheck} rows={sourceRows} />,
+    });
+  }
+  // The answer has begun once prose follows the last tool call and no call
+  // is running: a short preamble before a call stays part of the chain.
+  const lastTool = parts.reduce((at, p, i) => (p.type.startsWith("tool-") ? i : at), -1);
+  const answerChars = parts
+    .slice(lastTool + 1)
+    .filter((p) => p.type === "text")
+    .reduce((n, p) => n + ((p as Extract<MessagePart, { type: "text" }>).text?.length ?? 0), 0);
+  const toolRunning = toolParts.some((tp) => tp.state === "input-available");
+  const answering = isStreaming && !toolRunning && answerChars > 40;
+
+  const verifiedCount =
+    audit && !audit.skipped
+      ? audit.coverage?.confirmed ?? (sourceRows ?? []).filter((r) => r.status === "ok").length
+      : undefined;
+
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
       {/* The live status line sits at the chain's foot, where the work is, so
           the bubble is never blank before the answer begins. */}
       <ActivityChain
@@ -181,6 +237,8 @@ export function RenderMessageParts({
         durationMs={usageData?.durationMs}
         toolCount={toolParts.length}
         taskCount={agentTasks.length}
+        verifiedCount={verifiedCount}
+        answering={answering}
       />
 
       {session ? <SessionNotice data={session} /> : null}
@@ -191,37 +249,29 @@ export function RenderMessageParts({
 
       {body}
 
-      {/* Citation audit — pinned below the answer */}
-      {(auditPart || citeCheckPart) && (
-        <AuditCard
-          audit={auditPart?.data as AuditData | undefined}
-          citeCheck={citeCheckPart?.data as CiteCheckData | null | undefined}
-        />
-      )}
+      {/* A verdict the reader must act on stays visible below the answer. */}
+      <AuditBanner audit={audit} />
 
-      {/* Generated artifacts */}
-      {artifactParts.length > 0 ? (
+      {/* Generated artifacts; a web page previews beside the chat */}
+      {artifactParts.length > 0 || livePages.length > 0 ? (
         <div className="not-prose flex flex-col gap-1.5">
+          {livePages.map((d) => (
+            <PageCard
+              key={`page:${d.path}`}
+              filename={d.filename}
+              viewUrl={d.viewUrl}
+              rev={d.rev}
+              follow={isStreaming}
+            />
+          ))}
           {artifactParts.map((p) => {
-            const a = p.data as { id: string; filename: string; url: string; origin?: string };
-            return (
-              <a
-                key={a.id}
-                href={rewriteSandboxHref(a.url)}
-                download
-                className="flex items-center gap-2 text-sm text-primary hover:underline"
-              >
-                <FileText className="size-4" />
-                <span>{a.filename}</span>
-                <span className="rounded-full border px-2 text-xs text-muted-foreground">
-                  {artifactOrigin(a.origin)}
-                </span>
-                <Download className="size-3.5" />
-              </a>
-            );
+            const a = p.data as ArtifactData;
+            return <FileCard key={a.id} a={a} chatId={chatId ?? null} streaming={isStreaming} />;
           })}
         </div>
       ) : null}
+
+      {sourcesMd ? <SourcesList markdown={sourcesMd} /> : null}
 
       {rateLimit ? <RateLimitNotice data={rateLimit} /> : null}
       {planUsage ? <PlanUsageNotice data={planUsage} /> : null}
@@ -229,23 +279,78 @@ export function RenderMessageParts({
   );
 }
 
-const PHASE_LABEL: Record<PhaseData["phase"], string> = {
-  thinking: "思考中 / Thinking",
-  gathering: "检索与研究 / Researching",
-  workflow: "多智能体工作流 / Running workflow",
-  drafting: "生成文件 / Producing the file",
-  auditing: "核验引证 / Verifying citations",
-  compacting: "压缩上下文 / Compacting context",
-  retrying: "重试请求 / Retrying the request",
+const PHASE_LABEL: Record<PhaseData["phase"], string> = t.phase;
+
+const PAGE_LIKE = new Set(["docx", "doc", "pdf", "md", "txt", "rtf", "odt"]);
+
+const ICON_BY_EXT: Record<string, string> = {
+  docx: "description", doc: "description", pdf: "picture_as_pdf", xlsx: "table_chart", xls: "table_chart",
+  csv: "table_chart", pptx: "slideshow", ppt: "slideshow", html: "web", htm: "web", png: "image",
+  jpg: "image", jpeg: "image", svg: "image", md: "article", txt: "article",
 };
 
-function StatusLine({ phase }: { phase: PhaseData }) {
+/** A deliverable: opens in the preview pane (the first time on its own, on a
+ * wide screen, while the turn that wrote it is still running). */
+function FileCard({ a, chatId, streaming }: { a: ArtifactData; chatId: string | null; streaming: boolean }) {
+  const pane = usePagePreview();
+  const { follow } = pane;
+  const ext = (a.filename.split(".").pop() ?? "").toLowerCase();
+  const download = rewriteSandboxHref(a.url);
+  // The chat the file belongs to: its own URL says, else the viewed chat.
+  const owner = (typeof a.url === "string" && a.url.match(/\/api\/chats\/([^/]+)\/artifacts\//)?.[1]) || chatId;
+  const item: PreviewItem | null = useMemo(
+    () =>
+      owner
+        ? { kind: "artifact", chatId: owner, artifactId: a.id, filename: a.filename, downloadUrl: download, viewUrl: a.viewUrl, rev: a.id }
+        : null,
+    [owner, a.id, a.filename, download, a.viewUrl],
+  );
+  useEffect(() => {
+    if (streaming && item) follow(item);
+  }, [streaming, item, follow]);
+  const active = pane.open && item && itemKey(pane.item) === itemKey(item);
   return (
-    <div className="flex min-w-0 items-center gap-1.5 font-mono text-[12px] leading-5 text-content-secondary">
-      <span className="shrink-0">{PHASE_LABEL[phase.phase] ?? phase.phase}…</span>
-      {phase.detail ? <span className="truncate text-content-faint">· {phase.detail}</span> : null}
+    <div
+      className={`press group flex max-w-[460px] items-center gap-3 rounded-2xl border px-3 py-2.5 transition-colors ${
+        active ? "border-primary/40 bg-primary-container/40" : "bg-background hover:bg-surface-low"
+      }`}
+    >
+      <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => item && pane.show(item)} title={t.preview}>
+        {PAGE_LIKE.has(ext) ? (
+          <span className="flex h-14 w-11 shrink-0 flex-col gap-[3px] rounded-md border bg-white p-1.5" aria-hidden>
+            <i className="block h-[3px] w-[70%] rounded-full bg-[#1a73e8]" />
+            {[0, 1, 2, 3, 4].map((k) => (
+              <i key={k} className="block h-[3px] rounded-full bg-[#dde3ea]" />
+            ))}
+          </span>
+        ) : (
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-surface text-primary">
+            <Icon name={ICON_BY_EXT[ext] ?? "draft"} />
+          </span>
+        )}
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium">{a.filename}</span>
+          <span className="block text-xs text-muted-foreground">
+            {ext.toUpperCase()} · {artifactOrigin(a.origin)}
+          </span>
+        </span>
+      </button>
+      <a
+        href={download}
+        download
+        className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/[0.08]"
+        title={t.download}
+        aria-label={t.download}
+      >
+        <Icon name="download" size={18} />
+      </a>
     </div>
   );
+}
+
+function StatusLine({ phase }: { phase: PhaseData }) {
+  const label = PHASE_LABEL[phase.phase] ?? phase.phase;
+  return <>{phase.detail ? `${label} · ${phase.detail}` : `${label}…`}</>;
 }
 
 /** Rewrite sandbox:/raw artifact links inside markdown to /api/artifacts/… */

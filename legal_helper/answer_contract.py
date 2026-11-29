@@ -217,6 +217,18 @@ def deliverable_rules() -> str:
             "materials did not let you confirm, what to check before sending, "
             "where you disagree with their own inputs — goes in your reply next "
             "to the file's link, not into the file.",
+            "- A web page — a dashboard, an interactive demo, a chart to click "
+            "through — is one .html file in the deliverables folder. This site "
+            "publishes it the moment it is written: the user watches it in the "
+            "chat's preview pane and can open it in a browser tab, so never tell "
+            "them to download it and double-click it. Make it self-contained, "
+            "with its styles, scripts and data inline and nothing loaded from "
+            "another site, which the reader's network may block. Its "
+            "JavaScript runs for every reader, wherever the chat opens — use it "
+            "for charts, filters, animation and forms; a computer that blocks "
+            "scripts in a downloaded file does not block a page served here. "
+            "It runs sandboxed, without localStorage, sessionStorage, IndexedDB "
+            "or cookies: keep its state in memory.",
         ]
     )
 

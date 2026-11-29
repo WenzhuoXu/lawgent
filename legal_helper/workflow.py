@@ -77,6 +77,7 @@ from .tools.connectors_tools import visible_connector_tools
 from .tools.dates import compute_period
 from .tools.decks import create_deck
 from .tools.diagrams import render_flowchart_image
+from .tools.pages import write_page
 from .tools.procedures import procedure_tool
 from .tools.fetch_attach import fetch_url_to_artifact
 from .tools.format_recipes import list_format_recipes, read_format_recipe
@@ -107,6 +108,8 @@ def _document_io_tools() -> list[Any]:
         create_deck,
         # A diagram as a picture, for a Word document or the chat.
         render_flowchart_image,
+        # A web page (dashboard, demo), published to the chat's preview pane.
+        write_page,
         inspect_xlsx,
         inspect_xlsx_range,
         edit_xlsx_cells,
@@ -1368,6 +1371,17 @@ class WorkflowExecutor:
                     picked = render_skill(skill_hint)
                     if not picked.startswith("ERROR"):
                         tail += "\n\nThe user picked this method for the turn — follow it:\n" + picked
+                from .learning import memory_block
+
+                notes = memory_block(
+                    self.settings,
+                    user_message,
+                    attachments=attachment_paths,
+                    skill_hint=skill_hint,
+                    chat_id=(usage_context_var.get() or {}).get("chat_id"),
+                )
+                if notes:
+                    tail = f"{notes}\n\n{tail}"
                 if context_tail:
                     tail = f"{context_tail}\n\n{tail}"
                 content = build_user_content(

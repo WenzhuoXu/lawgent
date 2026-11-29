@@ -42,6 +42,7 @@ export type ArtifactRow = {
   url?: string;
   origin?: string;
   message_id?: string;
+  view_url?: string;
 };
 
 export type LegalUIMessage = {
@@ -142,7 +143,7 @@ export function eventsToUIMessages(
       parts.push({
         type: "data-artifact",
         id: a.id,
-        data: { id: a.id, filename: a.filename, url: a.url, origin: a.origin, messageId: a.message_id },
+        data: { id: a.id, filename: a.filename, url: a.url, origin: a.origin, messageId: a.message_id, viewUrl: a.view_url },
       });
     }
 

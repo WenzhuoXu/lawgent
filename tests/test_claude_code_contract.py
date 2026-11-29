@@ -172,6 +172,22 @@ def test_plan_usage_answer_still_has_the_shape_we_read():
     assert usage["limits"] and all(isinstance(lim["percent"], (int, float)) for lim in usage["limits"])
     assert {lim["group"] for lim in usage["limits"]} == {"weekly"}
     assert usage["extra_usage"]["currency"] == "USD"
+    # a weekly_scoped row is a cap on one model; it must not read as the
+    # helper's usage when the helper never runs that model
+    by_kind = {lim["kind"]: lim for lim in usage["limits"]}
+    assert by_kind["weekly_scoped"]["scope_model"] == "Fable"
+    assert by_kind["weekly_all"]["scope_model"] is None
+    marked = {lim["kind"]: lim["applies"] for lim in
+              runtime.with_applies(usage, ["claude-opus-5-5", "claude-sonnet-5-5"])["limits"]}
+    assert marked == {"weekly_all": True, "weekly_scoped": False}
+
+
+def test_a_scoped_limit_matches_the_model_by_its_display_name():
+    assert runtime.limit_is_for_model("Opus", ["claude-opus-5-5"])
+    assert runtime.limit_is_for_model("Opus 5.5", ["claude-opus-5-5"])
+    assert runtime.limit_is_for_model("Claude Sonnet", ["claude-sonnet-5-5"])
+    assert not runtime.limit_is_for_model("Fable", ["claude-opus-5-5", "claude-sonnet-5-5"])
+    assert not runtime.limit_is_for_model("Opus", ["claude-sonnet-5-5"])
 
 
 def test_plan_usage_still_goes_through_the_private_control_channel():

@@ -126,8 +126,68 @@ expected.
 - `legal_helper/mcp/` — external MCP boundary. HTTP servers become plain function tools (`tools/mcp_tools.py`): the nine PKULaw sub-services in `.mcp.json`, for specialists and the citation audit. The stdio entries — EUR-Lex and the in-tree `ccar_aviation` server — serve external MCP clients (a Claude Code session in this repo); the harness reaches those sources through the research layer.
 - `legal_helper/citations/` — eyecite-backed `extract` / `validate`, PRC and EU regex, grounding (`ground_answer`: fetch the cited source, round-trip the quotes), provenance tags, the verification report and log, format conversion, and the failure taxonomy (`trajectory.py`).
 - `legal_helper/documents/` — the deliverable layer. `office.py` (inspect / extract / guarded edit), `redline.py` (w:ins/w:del), `pdf.py`, `graph_layout.py` (CJK text measurement + the Graphviz / d2 render binaries), `diagrams.py` (Mermaid parsed and drawn by Graphviz; mermaid-cli for other types), `quality.py` (deterministic output checks), `contact_sheet.py`, `soffice.py` (headless LibreOffice under a per-call profile), `lineage.py`, `review_fonts.py` + `review_fonts.conf` (GB-font stand-ins for review renders), and `writers/` — the DOCX, PDF and XLSX writers with their shared Markdown front end (`writers/_markdown.py`) and language rules (`writers/_text.py`). Decks are made by `tools/decks.create_deck` (ppt-master), never by an in-tree writer.
+- `legal_helper/learning/` — practice memory: notes learned from the user's past work (`store.py`), their per-request selection (`select.py`), the export of what happened since the last run (`export.py`) and the daily run that rewrites the notes and the front page (`daily.py`). See **Practice memory**.
 - `legal_helper/rag/` — local bge-m3 embeddings + Qdrant (embedded) + legal-aware hierarchical chunker. The embedder and reranker load per search and are released when it ends (`retrieve.models_held`): kept resident, they held ~6 GiB of GPU memory in an idle server. A reload costs ~5 s per search.
-- `src/` — the React web UI. `npm run build` writes `legal_helper/webui_dist/`, which `serve` serves; without a build the server answers with a 503 page saying to run it.
+- `src/` — the React web UI (see **Web UI**). `npm run build` writes `legal_helper/webui_dist/`, which `serve` serves; without a build the server answers with a 503 page saying to run it. To try UI work without touching the live site: a test backend (`LEGAL_HELPER_LEARNING=0 python -m legal_helper serve --port 8011`) and `LEGAL_HELPER_API=http://127.0.0.1:8011 npx vite --port 5175`.
+
+## Web UI (redesign of 2026-11-27)
+
+Design target and its research: `docs/ui-proposal/2026-11-agent-redesign.html`.
+Behaviour follows the agentic tools (Claude Code, Antigravity, Codex);
+Google supplies the surface (GM3 colour, Google Sans Flex, M3 Expressive
+shape and springs).
+
+- **One interface language** (`src/i18n/`): the Settings choice, else
+  `navigator.languages` (zh* → 中文, else English). Every UI string lives in
+  `en.ts` / `zh.ts` (same shape, type-checked); never write a `中文 / English`
+  pair or a bare string in a component. Changing the language reloads the
+  page, so module-level tables (`toolLabels.ts`) read `t` / `locale` once.
+  Answers, statutes, citations and file names are content and follow the
+  request, not the UI. The UI sends `Accept-Language`. The 修勾 persona was
+  retired with this change.
+- **Tokens** (`src/styles/tokens.css`): Google's production GM3 values (blue
+  primary #0b57d0 / #a8c7fa, surface-container tiers), shadcn variable names
+  kept so AI Elements and `ui/` read them. `--agent-gradient` marks the agent
+  working (the § mark, the live strip) and nothing else. Springs are
+  `--spring` (0.8 / 380) and `--spring-fast` (0.6 / 800) as CSS `linear()`;
+  `.press` is the pill-to-rounded press morph.
+- **Icons**: Material Symbols Rounded via `<Icon name>` (`components/ui/icon.tsx`).
+  `index.html` loads the font with `icon_names=` (alphabetical): **a new icon
+  must be added to that list** or it renders as its name. lucide remains inside
+  the older chain cards.
+- **The chain keeps its structure** (`ActivityChain.tsx`): thought → its tool
+  rows, sub-agents as their own nodes, folding into a receipt ("已工作 1 分 52 秒 ·
+  18 次工具调用 · 3 处引证已核验"); while running the header reads "工作中 · 0:42"
+  and the foot names the step in progress. Sub-agents (workflow specialists,
+  decks, Claude Code's Agent) are lanes (`WorkflowCard.Lane`). The citation
+  audit is the chain's last step, one chip per cited source (`AuditStep`); a
+  verdict that needs the reader (review / DO NOT FILE) stays visible below the
+  answer (`AuditBanner`). A stage/percent progress bar was built and removed:
+  stages inferred from events misread real turns. Do not reintroduce one.
+- **Sidebar**: "需要你处理" = the daily run's follow-ups that name a chat;
+  "最近" with a spinner for a running chat and a dot for one that finished
+  off-screen; the plan's usage (the applying limit nearest its cap) at the
+  foot — not the context window. The mark is `components/ui/agent-mark.tsx`
+  (an M3 cookie with scales; `public/favicon.svg` is the same drawing).
+- **Mid-run messages** (`legal_helper/steering.py`, `POST/DELETE
+  /api/chats/{id}/steer`). A message sent while a turn runs is queued above the
+  composer and reaches the author at its next tool boundary: a `PostToolUse`
+  hook's `additionalContext` on `claude_code` (main thread only, `agent_id`
+  skips sub-agents); appended after the round's tool results on OpenAI /
+  Anthropic (author only: `orchestrator`, no task id — never a specialist or
+  the audit). It logs `steer_delivered` (a chain step, `data-steer`); one that
+  met no boundary is sent by the UI as the next message. ✕ takes it back
+  (`retract`). Keyed by run id, so a late cleanup cannot close the next turn.
+- **Preview pane** (`layout/PreviewPane.tsx`, `lib/pagePreview.tsx`,
+  `legal_helper/previews.py`): one pane for every deliverable plus the
+  turn's Sources and Activity (the old inspector). Web pages as before
+  (sandboxed `/view`); other files through `GET
+  /api/chats/{id}/artifacts/{aid}/preview` (kind, reading text from
+  `intake.read_any`, page count) and `…/preview/{n}.png` (LibreOffice → PDF →
+  PDFium, under the process-wide `pdfium` lock, cached in `state/previews/`
+  by size + mtime). Opens itself on a wide screen when a turn writes its first
+  file. Selecting text in the reading view quotes it into the composer
+  ("Comment" / "Source for this?").
 
 ## Authoring rules
 
@@ -297,6 +357,43 @@ because it costs nothing.
   decision branch was dropped in silence), chains `A --> B --> C` (a plain
   `finditer` consumed `B` and lost `B → C`), open links `---` and thick `==>`,
   quoted labels and `<br>` breaks.
+
+### Web pages are published, not downloaded
+
+- **An .html deliverable is served at `/view/<chat_id>/<path>`** (`legal_helper/pages.py`,
+  route `server.view_chat_page`) — on the chat's own domain, behind the same
+  tunnel and Access app, nothing to configure in Cloudflare — and previews
+  in a pane beside the chat (`components/layout/PagePreviewPanel.tsx`,
+  `parts/PageCard.tsx`, state in `lib/pagePreview.tsx`). Motivating case
+  (2026-11-19): a risk dashboard delivered as a download did nothing on a
+  company PC that blocks scripts in local files; four turns went to browser
+  modes and a script-free copy. Served from the chat's own domain it runs
+  wherever the chat UI runs.
+- **Sandboxed both ways**: CSP `sandbox` without `allow-same-origin` on the
+  response (so a tab of its own is sandboxed too) and the same flags on the
+  iframe. A model-written page — possibly from injected document text —
+  cannot read `/api` under the viewer's Access cookie. The cost is Claude's
+  own artifacts': no localStorage / sessionStorage / IndexedDB / cookies, and
+  pages are single self-contained files (a sub-resource request from an
+  opaque origin may not carry the Access cookie). `_`/`.` folders and paths
+  outside the chat folder 404. `Cache-Control: no-store, no-transform`: a
+  rewrite shows on refresh, and Cloudflare's Rocket Loader (on for the zone)
+  does not rewrite the page's inline scripts.
+- **The rule says the scripts run.** "Runs sandboxed" alone did not: on the
+  first turn after deploy, the risk chat's Claude Code session still carried
+  "scripts are blocked on their machine" from its history and planned a
+  CSS-only dashboard.
+- **Live while the turn runs**: `PageWatch` stats the chat folder's pages
+  (hidden folders pruned, not walked) after every `local_tool_call_finished`
+  and emits a transient `page_preview`; the pane opens the first time on a
+  wide screen and reloads on each rewrite while it shows that page. The
+  end-of-turn `artifact` carries `view_url` and takes over the card.
+- **Writing one**: Claude Code uses Write; the API author loop has
+  `write_page` (group `pages`, deferred; in `REPLACED_TOOLS` for Claude Code).
+  The rule is in `answer_contract.deliverable_rules`. The answer lint links a
+  page — absolute path or a relative name the turn's folder holds — to its
+  `/view` address. Verified 2026-11-19 on Claude Code (Opus 5.5) and
+  gpt-6-luna: pane opened mid-turn at ~20 s.
 
 ### Document intake and editing
 
@@ -502,18 +599,40 @@ the lint reports them as `formula_without_cached_value`.
 - **The SSE stream closes at `done`; summary and title run afterwards** on a
   per-chat serial worker (`server._submit_chat_housekeeping`: one job at a
   time per chat, in order, each reading the summary the previous one wrote)
-  on the fast tier at the `title` (none) and `summariser` (low) rows of
+  at the `title` (none), `summariser` (low) and `memory_rebuild` rows of
   `role_profiles`. They used to hold the stream — and the disabled composer — open for p50 8 s,
   p90 63 s. Their `memory_updated` / `chat_updated` events normally reach no
   one; what they persist is what a reload, or a re-read of the chat list,
-  shows.
-- **Rolling summaries roll forward by delta, never by rewrite.** Both
-  `memory.summarize_with_fast_model` (per chat) and `ProjectStore.compact`
-  (cross-chat) ask the fast model only for `+ Section | …` / `- Section | …`
-  lines and merge them deterministically via `memory.apply_delta` over the
-  sections in `memory.SUMMARY_SECTIONS`. Re-summarizing a summary erodes
-  detail every pass (context collapse); do not reintroduce a "rewrite this
-  summary" prompt. An unparseable delta must leave the prior playbook intact.
+  shows. **A `claude_code` turn writes no summary** (below).
+- **A chat's summary is made where it is read, and rebuilt from the
+  transcript — never from itself.** Re-summarizing a summary erodes detail
+  every pass (context collapse); do not reintroduce a "rewrite this summary"
+  prompt. Between rebuilds it rolls forward by delta (`+ Section | …` /
+  `- Section | …`, merged by `memory.apply_delta`; an unparseable delta leaves
+  it intact). Deltas alone only grow: on 2026-11-15 an 86-message chat's
+  Goals were fourteen "用户要求…" lines in the order asked, superseded ones
+  among them, 77 characters under the cap past which the tail — Open, then
+  Artifacts — was cut. So:
+  - **OpenAI / Anthropic chats** read the summary every turn: delta after each
+    turn, and every `memory.REBUILD_EVERY_MESSAGES` (12) messages
+    `memory.rebuild_summary` writes it anew from the whole transcript
+    (`server._roll_chat_memory`, role `memory_rebuild`: main tier, medium).
+  - **`claude_code` chats** carry the chat in their session and read the
+    summary only when a fresh session opens on a chat that has answers
+    (provider switch, `claude_code_resume_failed`): 5 times in 146 turns
+    from 11-01 to 11-15, while a per-turn delta ran after every one. The
+    executor calls `fresh_memory` then, and `server._fresh_chat_memory`
+    rebuilds the summary if anything was said since the last rebuild. The
+    same call runs before an OpenAI / Anthropic turn that takes over from a
+    `claude_code` answer.
+  - Each rebuild is a `memory_rebuilt` event with the summary it replaced.
+  - Past `_MAX_SUMMARY_CHARS` the summary sheds whole bullets, oldest first,
+    from the largest of Goals / Facts / Conclusions before Artifacts and Open
+    (`memory.fit_summary`); it is never cut mid-text. An indented line or a
+    line of prose belongs to the bullet above it (`parse_summary` dropped
+    them, and "写作要求：" survived without the requirements under it).
+  - `ProjectStore.compact` (cross-chat) is still delta-only; no project has
+    memory yet.
 - **Attachments: inline what fits, outline the rest — decided in tokens.**
   Text attachments are inlined in order while their *extracted* tokens
   (`context.estimate_tokens`, CJK-aware) fit `_INLINE_SHARE_OF_TURN_CEILING`
@@ -695,9 +814,10 @@ the lint reports them as `formula_without_cached_value`.
   paused run. A context overflow is not retried.
 - **Roles are a table** (`config.DEFAULT_ROLE_PROFILES`, overridable as
   `role_profiles:` in config.yaml): model tier and effort for `author`,
-  `specialist`, `cite_check`, `summariser`, `title` and `deck`. By default the
-  author runs on the chat's own model and effort, the deck on the chat's model
-  at low effort, specialists on the main tier capped at medium, and the other
+  `specialist`, `cite_check`, `summariser`, `memory_rebuild`, `title` and
+  `deck`. By default the author runs on the chat's own model and effort, the
+  deck on the chat's model at low effort, specialists on the main tier capped
+  at medium, the summary rebuild on the main tier at medium, and the other
   three on the fast tier.
   Effort caps include `max`, and the dial applies to both providers.
 - **Capability tools wait behind native tool search** (`tool_exposure.py`).
@@ -865,6 +985,68 @@ the lint reports them as `formula_without_cached_value`.
   modification, so it must remain an intact official distribution at a
   configured root.
 
+## Practice memory (the daily learning loop)
+
+- **One user, one memory, one run a day.** `state/learning/` holds what the
+  harness has learned about how its user works: `profile.md` (standing
+  preferences, ≤ 2,400 characters), `lessons/<slug>.md` (one behaviour each:
+  frontmatter `kind` — writing / deck / research / sources / depth / workflow
+  —, `when`, `evidence`, `updated`, optional `path` to a model document; body
+  ≤ 700 characters), `interests.md`, `notes/` (the run's own), and
+  `home.json` (the front page). Plain files: the user can read and edit them,
+  and the settings dialog lists them and deletes a lesson.
+- **The notes are style and working preferences, never law.** A remembered
+  legal conclusion would bypass research and the audit; the run's prompt
+  forbids one and the author is told the notes are not a source.
+- **The daily run** (`learning/daily.py`) starts from a thread of `serve` at or
+  after `learning_hour` (05:00 local) once no chat is answering, on the Claude
+  Code login whatever provider the chats use (role `learner`: main model,
+  effort medium). `export.py` writes `inbox/<date>/`: the chats that moved
+  (user turns nearly whole, answers clipped), ratings left on answers, a diff
+  for each upload that is an edited copy of a file the helper wrote (the
+  strongest evidence there is), and how often each lesson was selected. One
+  agent run (Read / Write / Edit / Glob / Grep / WebSearch / WebFetch, cwd =
+  the memory; a PreToolUse hook refuses writes outside it and under `inbox/`)
+  updates the notes and rewrites `home.json` — cards, attention items and
+  news change in the same pass. Afterwards `home.json` is validated
+  (`store.clean_home`; an unusable one is replaced by the previous day's),
+  unparseable lessons are named in `state.json`, and the notes as they were
+  are kept under `history/<date>/` (30 days). A failed run is retried after an
+  hour, three times a day at most. `python -m legal_helper.learning.daily`
+  runs it by hand; so does 立即更新 in settings.
+- **A state directory with no chats never runs it**, and
+  `LEGAL_HELPER_LEARNING=0` turns the loop and the notes off for one process:
+  set it on a test server that shares a real state directory, or it spends
+  plan quota on a run of its own.
+- **Notes reach the author in the request tail, never the system prompt**
+  (`select.memory_block`, both author paths): the profile always, lessons by
+  relevance. Selection is the usual one for in-context examples — score each
+  lesson against the request, drop what is under a floor, pick by maximal
+  marginal relevance under a token budget (`learning_lesson_tokens`, 1,200;
+  at most 8), most relevant last. When every lesson fits, nothing is ranked.
+- **The ranker is bge-m3 on the CPU, kept for the server's life** (~2.3 GB
+  RAM, a query in ~0.1 s; the corpus search's per-search GPU load costs ~4 s,
+  which a request cannot wait for). Cosines are read as a margin over the
+  median lesson for the same request (≥ 0.09), because raw bge-m3 scores sit
+  in a narrow band — "谢谢" scores 0.50 against its best lesson, a real match
+  0.55–0.68 — and a literal term match admits a lesson at half that margin.
+  Calibrated 2026-11-11 on eleven requests against the first 36 lessons:
+  small talk and off-topic requests select nothing. While the embedder loads,
+  or if it cannot, the keyword ranker serves; it put no deck lesson on a deck
+  request, which is why it is not the default.
+- **Deck lessons go to whoever builds the deck** (`select.deck_block`): into
+  `create_deck`'s task and the `deck-builder` sub-agent's prompt, since
+  neither sees the chat.
+- **Front page**: `GET /api/home` serves `home.json`; `WelcomeScreen` shows
+  attention items, the cards (the built-in `TASK_CHIPS` until a run has
+  happened) and the news, labelled as unverified. It renders outside
+  `<Conversation>`, which pins to the bottom. 👍 / 👎 under an answer
+  (`POST …/messages/{id}/feedback`, `feedback.jsonl`) feed the next run; 👎
+  asks for a sentence, because the note is what the run learns from.
+- The first update (2026-11-11) was done by hand over all 302 chats: 36
+  lessons. No run has yet happened on its own schedule — check
+  `state/learning/state.json` after 2026-11-12 05:00.
+
 ## Workflow failure taxonomy
 
 `legal_helper/citations/trajectory.py` gives every workflow failure event a
@@ -914,8 +1096,32 @@ is the right-answer-wrong-reason case, and summing them would hide it.
   on the answer (`cc_session_id`) and resumed when the previous answer came
   from `claude_code`; otherwise (first turn, a provider switch, a session that
   no longer exists → `claude_code_resume_failed`) a fresh session gets the
-  chat digest. The working directory is the chat's deliverables folder: a file
+  chat digest, its summary rebuilt from the transcript at that moment
+  (`fresh_memory`; a `claude_code` turn keeps no per-turn summary). The
+  working directory is the chat's deliverables folder: a file
   at its top level is delivered; scratch work goes under `_work/`.
+- **A resumed session past its one-hour cache re-caches its whole context;
+  idle compaction prevents that** (`claude_code/idle.py`). Measured
+  2026-11-01..17: 30 of 211 turns resumed a session more than an hour after
+  the previous turn and re-cached ~298K tokens each — 37% of the
+  API-equivalent spend. Claude Code itself compacts an idle session at 90% of
+  the cache's life (≥ 200K tokens), but that timer lives in the CLI, which the
+  harness stops at every turn's end, so it never fired. The harness keeps the
+  timer instead: a turn that ends at ≥ `claude_code_idle_compact_min_tokens`
+  (200K; 0 = off) on a 1h cache (`_Translator.cache_ttl`, from the writes'
+  `ephemeral_1h_input_tokens`) and not near a limit arms it; 54 minutes later
+  the session is resumed with `/compact` plus legal keep-instructions
+  (`idle.COMPACT_INSTRUCTIONS`), its prefix built by the same
+  `_session_parts` so the context is a cache read. Every turn calls
+  `idle.claim` first — a pending timer is cancelled and a running compaction
+  stopped — so two CLIs never drive one session. The outcome is a
+  `context_compaction` event with `reason: claude_code_idle_compact` (not
+  shown in the UI). Replayed on the recorded turns: 19 compactions, 15 later
+  resumed, ~$6 spent against ~$50 of re-caching avoided. A restart drops the
+  timers. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (tokens) would move the CLI's own
+  auto-compaction (967K of 1M) earlier; it is not set — at 400K it would save
+  ~9% of reads, almost all in two long document chats that lean on their
+  history.
 - **Sub-agents** (`prompt.agents`): `legal-specialist` (research bundle under
   the specialist contract, effort of the `specialist` role) and `deck-builder`
   (ppt-master, effort of the `deck` role, `--dir _work/decks`, copies the
@@ -941,9 +1147,23 @@ is the right-answer-wrong-reason case, and summing them would hide it.
   `PLAN_USAGE_MAX_AGE_S` old), which the usage panel shows above the
   API-price figures. The `rate_limit` event's `utilization` came back empty
   on every turn measured — do not use it as the usage figure.
+  **Not every limit is the helper's.** A `weekly_scoped` row caps one model
+  (`scope.model.display_name`, e.g. "Fable"); `is_active` is only the
+  server's headline pick for a one-number indicator, not "in force".
+  `runtime.with_applies` marks a row `applies: false` when it is scoped to a
+  model the helper does not run (the turn's model for the chat notice, the
+  offered `claude_code` models for the panel); the UI greys it and keeps it
+  out of the notice. Filtering on `is_active` hid `weekly_all` and showed the
+  Fable cap at 100% as the plan's usage (2026-11-15).
 - **Usage**: one ledger row per model per turn with provider `claude_code`;
   `month_summary` keeps them out of `estimated_cost_usd` and reports their
-  list-price value as `subscription_equivalent_usd`. Titles and summaries go
+  list-price value as `subscription_equivalent_usd`. A resumed session's
+  `model_usage` and `total_cost_usd` are the session's running totals, so a
+  row is the difference from the session's previous figures
+  (`runtime.session_usage_delta`, kept in `state/claude_code/session_usage.json`);
+  a session resumed without earlier figures records the turn's own main-model
+  usage. Rows before 2026-11-17 are running totals and overstate their months
+  several-fold. Titles and summaries go
   through `provider.ClaudeCodeProvider.run` (no tools, not persisted); its
   `stream` / `tool_runner` raise — nothing else may build a `claude_code`
   provider for a tool loop.
@@ -1053,6 +1273,27 @@ is the right-answer-wrong-reason case, and summing them would hide it.
   Google/Bing), Victoria search-only and Malaysian legislation absent
   (robots / signed links), Taiwan and Vietnam court sites unreachable from
   this host.
+- **2026-11-11:** the Philippine Supreme Court's E-Library and
+  sc.judiciary.gov.ph answer 403 at their firewalls (Radware, CloudFront) to
+  every request from this host, robots.txt included — `ph.elibrary` is out of
+  `SOURCES` (class kept) and `ph.lawphil_sc` (Lawphil's `/api/public/jurisprudence`,
+  ~67K decisions, caption search) serves instead. Malaysia's eJudgment search
+  hits the court database's 30 s limit (HTTP 500, on the portal's own page
+  too) while its plain listing still answers, so `my.ejudgment` searches a
+  local catalogue of that listing, crawled month by month in the background
+  (newest first, one request at a time, resumable, an flock so one crawler
+  per state dir; ~1,700 pages, about a day the first time;
+  `LEGAL_HELPER_MY_CATALOGUE=0` stops it) and tries the live search only
+  while the catalogue is incomplete, resting 15 min after a failure. Brazil
+  (`br`): `br.normas` (search: the Senado's sigen catalogue behind
+  normas.leg.br, plus the Senado register `dadosabertos/legislacao/lista` for
+  acts the catalogue lacks — numbered decrees; text: normas.leg.br's
+  "Compilação Monovigente" HTML at `/api/public/binario/<id>/texto` — the
+  record lists it under `/api/binario/`, which 404s), `br.stf` (the
+  jurisprudencia.stf.jus.br Elasticsearch API, full DSL), `br.stj` (SCON
+  HTML in ISO-8859-1; it answers with its empty form unless `O`, `i`, `l`
+  and `numDocsPagina` are sent). Planalto resets connections; LexML is behind
+  the Senado's bot check.
 - **Source-specific facts that cost time:** flk's `download/pc` returns a
   presigned public OBS link (`url`; `urlIn` is intranet). Cellar needs
   `Accept: application/xhtml+xml, text/html;q=0.9` (judgments exist only as

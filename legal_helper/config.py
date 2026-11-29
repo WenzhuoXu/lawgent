@@ -70,11 +70,18 @@ DEFAULT_ROLE_PROFILES: dict[str, dict[str, str]] = {
     # the user is released, but they still bill: a delta summary needs a
     # little reasoning, a title none (Anthropic maps "none" to its lowest).
     "summariser": {"tier": "fast", "effort": "low"},
+    # Every REBUILD_EVERY_MESSAGES messages the summary is rewritten from the
+    # whole transcript (`memory.rebuild_summary`): deciding which request
+    # replaced which needs the main model (the user: "用量无所谓", 2026-11-15).
+    "memory_rebuild": {"tier": "main", "effort": "medium"},
     "title": {"tier": "fast", "effort": "none"},
     # ppt-master follows its own written procedure for ~60 rounds; reasoning
     # was three quarters of its output and most of the wall time (a 3-page
     # deck: 774 s, 80K output tokens of which ~20K were the files).
     "deck": {"tier": "main", "effort": "low"},
+    # The daily practice-memory run (`learning/daily.py`): one run a day on
+    # the Claude Code login, reading the day's work and rewriting the notes.
+    "learner": {"tier": "main", "effort": "medium"},
 }
 
 
@@ -164,6 +171,11 @@ class Settings(BaseModel):
     # CLI rather than to an API key.
     claude_code_model: str = "claude-opus-5-5"
     claude_code_fast_model: str = "claude-sonnet-5-5"
+    # Idle compaction (claude_code/idle.py): a session whose context reached
+    # this many tokens is compacted 54 minutes after its turn, while its
+    # one-hour prompt cache is still warm, unless another turn came first.
+    # 0 = never. Claude Code's own default is 200K (floor 100K).
+    claude_code_idle_compact_min_tokens: int = 200_000
 
     openai_api_key: Optional[str] = None
     openai_model: str = "gpt-6.1-sol"
@@ -236,6 +248,17 @@ class Settings(BaseModel):
     # provider's verbosity and one instruction sentence — never an output-token
     # limit, a tool-round limit or a tool budget.
     answer_length: Literal["auto", "brief", "focused", "full"] = "auto"
+    # Practice memory (`legal_helper/learning/`): notes learned from the
+    # user's past work reach every author request, and one run a day (at or
+    # after `learning_hour`, local time, when no chat is running) updates them
+    # together with the front page's cards, attention items and news.
+    learning_enabled: bool = True
+    learning_hour: int = 5
+    # semantic: bge-m3 kept on the CPU for the server's life (~2.3 GB RAM);
+    # keyword: no model, and what serves while the embedder is loading.
+    learning_ranker: Literal["keyword", "semantic"] = "semantic"
+    # Token budget for the lessons selected into one request.
+    learning_lesson_tokens: int = 1200
     role_profiles: dict[str, dict[str, str]] = Field(
         default_factory=lambda: {k: dict(v) for k, v in DEFAULT_ROLE_PROFILES.items()}
     )
@@ -368,6 +391,7 @@ def load_settings(*, refresh: bool = False) -> Settings:
         claude_code_fast_model=os.getenv(
             "CLAUDE_CODE_FAST_MODEL", cfg.get("claude_code_fast_model", "claude-sonnet-5-5")
         ),
+        claude_code_idle_compact_min_tokens=int(cfg.get("claude_code_idle_compact_min_tokens", 200_000)),
         openai_api_key=_api_key_value("OPENAI_API_KEY"),
         openai_model=os.getenv("OPENAI_MODEL", cfg.get("openai_model", "gpt-6.1-sol")),
         openai_fast_model=os.getenv("OPENAI_FAST_MODEL", cfg.get("openai_fast_model", "gpt-6-luna")),
@@ -427,6 +451,12 @@ def load_settings(*, refresh: bool = False) -> Settings:
             os.getenv("LEGAL_HELPER_MAX_REPAIR_ROUNDS", cfg.get("max_repair_rounds", 1))
         ),
         answer_length=_answer_length_value(cfg.get("answer_length", "auto")),
+        learning_enabled=_bool_env("LEGAL_HELPER_LEARNING", bool(cfg.get("learning_enabled", True))),
+        learning_hour=min(23, max(0, int(cfg.get("learning_hour", 5)))),
+        learning_ranker=(
+            "keyword" if str(cfg.get("learning_ranker", "semantic")).strip().lower() == "keyword" else "semantic"
+        ),
+        learning_lesson_tokens=max(0, int(cfg.get("learning_lesson_tokens", 1200))),
         role_profiles=_role_profiles_value(cfg.get("role_profiles")),
         default_jurisdiction=cfg.get("default_jurisdiction", "CN"),
         secondary_jurisdictions=list(cfg.get("secondary_jurisdictions", ["US", "EU"]) or []),

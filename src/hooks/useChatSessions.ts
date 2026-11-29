@@ -85,7 +85,16 @@ export function useChatSessions(deps: Deps) {
 
   const activeChat = activeId ? registry.current.get(activeId) ?? getOrCreate(activeId) : undefined;
 
-  return { activeId, activeChat, open, create, getOrCreate };
+  /** Chats with a turn in flight, viewed or not. */
+  const runningIds = useCallback(() => {
+    const out = new Set<string>();
+    for (const [id, c] of registry.current) {
+      if (c.status === "streaming" || c.status === "submitted") out.add(id);
+    }
+    return out;
+  }, []);
+
+  return { activeId, activeChat, open, create, getOrCreate, runningIds };
 }
 
 /** Bind the currently-viewed Chat instance into React. */

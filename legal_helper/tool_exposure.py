@@ -94,6 +94,7 @@ _GROUP_OF: dict[str, str] = {
         "legal_research",
     ),
     "compute_period": "deadlines",
+    "write_page": "pages",
 }
 _PREFIX_GROUPS: tuple[tuple[str, str], ...] = (
     ("pkulaw_", "prc_law"),
@@ -111,6 +112,7 @@ GROUP_DESCRIPTIONS: dict[str, str] = {
     "spreadsheet": "Excel workbooks: write, inspect ranges, guarded cell edits, row/column reshapes, sheet copies, diffs, render.",
     "slides": "Slide decks (made by ppt-master) and existing .pptx files: create, inspect, edit text, reshape, render.",
     "files": "Fetch a URL into a file, view an image closely, format recipes, diagrams as pictures, installed document procedures.",
+    "pages": "Web pages — a dashboard, an interactive demo, a chart to click through: write one .html file, published at once to the chat's preview pane.",
     "prc_law": "PKULaw services a specialist holds: 案号 and 法条 recognition, citation-chain validation, linked text.",
 }
 

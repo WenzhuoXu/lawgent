@@ -10,7 +10,8 @@ import {
 import { client } from "@/api/client";
 import { PlanLimitBars } from "@/components/parts/ClaudeCodeParts";
 import { cn } from "@/lib/utils";
-import type { PersonaId, ThemeId } from "@/hooks/useTheme";
+import type { ThemeId } from "@/hooks/useTheme";
+import { localePref, setLocalePref, t as tr, type LocalePref } from "@/i18n";
 import type {
   AnswerLength,
   ChatSettings,
@@ -19,27 +20,22 @@ import type {
   PlanUsage,
   UsageSummary,
 } from "@/types/chat";
+import type { LearningOverview } from "@/types/learning";
 
 const PROVIDER_LABEL: Record<ProviderId, string> = {
-  claude_code: "Claude Code（订阅 / subscription）",
+  claude_code: tr.providerClaudeCode,
   openai: "OpenAI",
   anthropic: "Anthropic",
 };
 
-const THEME_OPTIONS: Array<{ id: ThemeId; label: string }> = [
-  { id: "system", label: "跟随系统" },
-  { id: "paper", label: "浅色 Paper" },
-  { id: "ink", label: "深色 Ink" },
-];
+const THEME_OPTIONS: ThemeId[] = ["system", "light", "dark"];
+const LANGUAGE_OPTIONS: LocalePref[] = ["system", "zh", "en"];
 
 /** "auto" lets the author size each answer from the request; the others pin
  * it. An explicit length request in the message always wins. */
-const ANSWER_LENGTHS: Array<{ id: AnswerLength; label: string }> = [
-  { id: "auto", label: "自动 / Auto" },
-  { id: "brief", label: "简要 / Brief" },
-  { id: "focused", label: "聚焦 / Focused" },
-  { id: "full", label: "完整 / Full memo" },
-];
+const ANSWER_LENGTHS: Array<{ id: AnswerLength; label: string }> = (["auto", "brief", "focused", "full"] as AnswerLength[]).map(
+  (id) => ({ id, label: tr.lengths[id] ?? id }),
+);
 
 export function SettingsDialog({
   open,
@@ -49,8 +45,6 @@ export function SettingsDialog({
   setSettings,
   theme,
   setTheme,
-  persona,
-  setPersona,
 }: {
   open: boolean;
   onClose: () => void;
@@ -59,9 +53,8 @@ export function SettingsDialog({
   setSettings: (fn: (s: ChatSettings) => ChatSettings) => void;
   theme: ThemeId;
   setTheme: (t: ThemeId) => void;
-  persona: PersonaId;
-  setPersona: (p: PersonaId) => void;
 }) {
+  const lang = localePref();
   const providers = runtime?.providers ?? ["openai", "anthropic"];
   const models = runtime?.models[settings.provider] ?? [settings.model];
   const efforts = runtime?.reasoning_efforts ?? ["none", "low", "medium", "high", "xhigh", "max"];
@@ -70,14 +63,14 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={(v) => (v ? undefined : onClose())}>
       <DialogContent className="max-h-[85dvh] gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogHeader className="border-b px-5 py-4">
-          <DialogTitle>设置 / Settings</DialogTitle>
-          <DialogDescription>模型、外观与用量 / Model, appearance & usage</DialogDescription>
+          <DialogTitle>{tr.settings}</DialogTitle>
+          <DialogDescription>{tr.settingsSub}</DialogDescription>
         </DialogHeader>
 
         <div className="flex max-h-[calc(85dvh-70px)] flex-col gap-6 overflow-y-auto px-5 py-5">
           {/* Model / provider / reasoning */}
-          <Section title="模型 / Model">
-            <Field label="服务商 / Provider">
+          <Section title={tr.model}>
+            <Field label={tr.provider}>
               <div className="flex flex-wrap gap-1.5">
                 {providers.map((prov) => (
                   <SegButton
@@ -97,7 +90,7 @@ export function SettingsDialog({
               </div>
             </Field>
 
-            <Field label="模型 / Model">
+            <Field label={tr.model}>
               <select
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring"
                 value={settings.model}
@@ -113,7 +106,7 @@ export function SettingsDialog({
 
             {/* The effort dial applies to both providers (Anthropic maps it onto
                 adaptive thinking + output_config.effort). */}
-            <Field label="推理强度 / Reasoning">
+            <Field label={tr.reasoning}>
               <div className="flex flex-wrap gap-1.5">
                 {efforts.map((r) => (
                   <SegButton
@@ -127,7 +120,7 @@ export function SettingsDialog({
               </div>
             </Field>
 
-            <Field label="回答长度 / Answer length">
+            <Field label={tr.answerLength}>
               <div className="flex flex-wrap gap-1.5">
                 {ANSWER_LENGTHS.map((l) => (
                   <SegButton
@@ -143,35 +136,145 @@ export function SettingsDialog({
           </Section>
 
           {/* Appearance */}
-          <Section title="外观 / Appearance">
-            <Field label="主题 / Theme">
+          <Section title={tr.appearance}>
+            <Field label={tr.language}>
               <div className="flex flex-wrap gap-1.5">
-                {THEME_OPTIONS.map((t) => (
-                  <SegButton key={t.id} active={t.id === theme} onClick={() => setTheme(t.id)}>
-                    {t.label}
+                {LANGUAGE_OPTIONS.map((id) => (
+                  <SegButton key={id} active={id === lang} onClick={() => id !== lang && setLocalePref(id)}>
+                    {tr.languages[id]}
+                  </SegButton>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">{tr.languageHint}</p>
+            </Field>
+            <Field label={tr.theme}>
+              <div className="flex flex-wrap gap-1.5">
+                {THEME_OPTIONS.map((id) => (
+                  <SegButton key={id} active={id === theme} onClick={() => setTheme(id)}>
+                    {tr.themes[id]}
                   </SegButton>
                 ))}
               </div>
             </Field>
-            <Field label="语气 / Persona">
-              <div className="flex flex-wrap gap-1.5">
-                <SegButton active={persona === "professional"} onClick={() => setPersona("professional")}>
-                  专业
-                </SegButton>
-                <SegButton active={persona === "xiugou"} onClick={() => setPersona("xiugou")}>
-                  🐶 修勾
-                </SegButton>
-              </div>
-            </Field>
+          </Section>
+
+          {/* Practice memory */}
+          <Section title={tr.learned}>
+            <PracticeNotes open={open} />
           </Section>
 
           {/* Cost center */}
-          <Section title="用量与费用 / Usage & cost">
+          <Section title={tr.usage}>
             <CostCenter open={open} />
           </Section>
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = tr.kind;
+
+/**
+ * The practice notes the author reads: the standing profile, the lessons
+ * (each with how often it reached a request), and the last daily run. A
+ * lesson that is wrong can be deleted here; the files themselves live in
+ * `state/learning/` and can be edited by hand.
+ */
+function PracticeNotes({ open }: { open: boolean }) {
+  const [data, setData] = useState<LearningOverview | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  const load = () => client.learning().then(setData).catch(() => setData(null));
+  useEffect(() => {
+    if (!open) return;
+    load();
+  }, [open]);
+  // While a run is going, look again every 15 s so the panel shows its result.
+  useEffect(() => {
+    if (!open || !data?.running) return;
+    const t = window.setInterval(load, 15000);
+    return () => window.clearInterval(t);
+  }, [open, data?.running]);
+
+  if (!data) return <div className="text-xs text-muted-foreground">{tr.noNotes}</div>;
+  const st = data.state;
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          {data.running
+            ? tr.updating
+            : st.last_run_date
+              ? tr.lastUpdated(st.last_run_date, st.status === "error")
+              : tr.neverUpdated}
+          {data.enabled ? tr.dailyOn : tr.dailyOff}
+        </span>
+        <button
+          className="rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+          disabled={data.running || starting}
+          onClick={() => {
+            setStarting(true);
+            client
+              .learningRunNow()
+              .catch(() => null)
+              .then(() => load())
+              .finally(() => setStarting(false));
+          }}
+        >
+          {data.running || starting ? <Loader2 className="inline size-3 animate-spin" /> : null} {tr.updateNow}
+        </button>
+      </div>
+      {st.status === "error" && st.error ? (
+        <div className="rounded-md border border-dnf p-2 text-xs text-[var(--dnf)]">{st.error}</div>
+      ) : null}
+      {data.profile ? (
+        <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border bg-card p-2.5 text-xs">
+          {data.profile}
+        </div>
+      ) : null}
+      {data.lessons.length ? (
+        <ul className="flex max-h-72 flex-col divide-y overflow-auto rounded-lg border bg-card">
+          {data.lessons.map((l) => (
+            <li key={l.slug} className="p-2 text-xs">
+              <div className="flex items-start gap-2">
+                <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px]">
+                  {KIND_LABEL[l.kind] ?? l.kind}
+                </span>
+                <button
+                  className="min-w-0 flex-1 text-left hover:text-primary"
+                  onClick={() => setExpanded(expanded === l.slug ? null : l.slug)}
+                >
+                  {l.when}
+                </button>
+                <span className="shrink-0 tabular-nums text-content-faint" title={tr.selected30d}>
+                  {l.selected_30d}×
+                </span>
+                <button
+                  className="shrink-0 text-content-faint hover:text-[var(--dnf)]"
+                  title={tr.deleteNote}
+                  onClick={() => {
+                    if (window.confirm(tr.deleteNoteConfirm(l.when))) client.deleteLesson(l.slug).then(load);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+              {expanded === l.slug ? (
+                <div className="mt-1.5 whitespace-pre-wrap text-muted-foreground">{l.body}</div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {st.summary ? (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">{tr.lastRunDid}</summary>
+          <div className="mt-1 whitespace-pre-wrap">{st.summary}</div>
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -256,7 +359,7 @@ function CostCenter({ open }: { open: boolean }) {
   if (loading && !usage) {
     return (
       <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-4 text-xs text-muted-foreground">
-        <Loader2 className="size-3.5 animate-spin" /> 加载用量中… / Loading usage…
+        <Loader2 className="size-3.5 animate-spin" /> {tr.loadingUsage}
       </div>
     );
   }
@@ -264,7 +367,7 @@ function CostCenter({ open }: { open: boolean }) {
   if (error || !usage) {
     return (
       <p className="rounded-lg border bg-card px-3 py-4 text-xs text-muted-foreground">
-        无法加载用量 / Unable to load usage.
+        {tr.usageFailed}
       </p>
     );
   }
@@ -292,9 +395,9 @@ function CostCenter({ open }: { open: boolean }) {
       {usage.subscription ? <PlanUsageCard plan={usage.subscription} equivalentUsd={usage.subscription_equivalent_usd} /> : null}
 
       <div className="grid grid-cols-3 gap-2">
-        <StatTile label="预估费用 / Cost" value={fmtUsd(usage.estimated_cost_usd)} />
-        <StatTile label="总 tokens" value={fmtInt(usage.totals.total_tokens)} />
-        <StatTile label="请求数 / Requests" value={fmtInt(usage.totals.requests)} />
+        <StatTile label={tr.cost} value={fmtUsd(usage.estimated_cost_usd)} />
+        <StatTile label={tr.totalTokens} value={fmtInt(usage.totals.total_tokens)} />
+        <StatTile label={tr.requests} value={fmtInt(usage.totals.requests)} />
       </div>
 
 
@@ -303,9 +406,9 @@ function CostCenter({ open }: { open: boolean }) {
           <table className="w-full text-left text-xs">
             <thead className="bg-accent/50 text-[11px] uppercase tracking-wider text-muted-foreground">
               <tr>
-                <th className="px-2.5 py-1.5 font-medium">模型 / Model</th>
+                <th className="px-2.5 py-1.5 font-medium">{tr.model}</th>
                 <th className="px-2.5 py-1.5 text-right font-medium">Tokens</th>
-                <th className="px-2.5 py-1.5 text-right font-medium">费用</th>
+                <th className="px-2.5 py-1.5 text-right font-medium">{tr.fee}</th>
               </tr>
             </thead>
             <tbody>
@@ -320,7 +423,7 @@ function CostCenter({ open }: { open: boolean }) {
                   </td>
                   <td className="px-2.5 py-1.5 text-right tabular-nums">
                     {b.provider === "claude_code"
-                      ? `订阅 ≈${fmtUsd(b.subscription_equivalent_usd ?? 0)}`
+                      ? tr.planEq(fmtUsd(b.subscription_equivalent_usd ?? 0))
                       : fmtUsd(b.estimated_cost_usd)}
                   </td>
                 </tr>
@@ -329,7 +432,7 @@ function CostCenter({ open }: { open: boolean }) {
           </table>
         </div>
       ) : (
-        <p className="text-xs text-content-faint">本月暂无用量记录 / No usage recorded this month.</p>
+        <p className="text-xs text-content-faint">{tr.noUsage}</p>
       )}
 
       {usage.note ? <p className="text-[10px] text-content-faint">{usage.note}</p> : null}
@@ -344,7 +447,7 @@ function PlanUsageCard({ plan, equivalentUsd }: { plan: PlanUsage; equivalentUsd
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border bg-card px-3 py-2.5">
       <div className="flex items-baseline gap-2 text-xs">
-        <span className="font-medium text-foreground">Claude 订阅额度 / Plan usage</span>
+        <span className="font-medium text-foreground">{tr.planLimits}</span>
         {plan.subscription_type ? (
           <span className="rounded-full border px-2 text-[11px] capitalize text-muted-foreground">
             {plan.subscription_type}
@@ -352,7 +455,7 @@ function PlanUsageCard({ plan, equivalentUsd }: { plan: PlanUsage; equivalentUsd
         ) : null}
         {plan.fetched_at ? (
           <span className="ml-auto text-[11px] text-content-faint">
-            {new Date(plan.fetched_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 更新 / updated
+            {tr.updated(new Date(plan.fetched_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}
           </span>
         ) : null}
       </div>
@@ -363,18 +466,20 @@ function PlanUsageCard({ plan, equivalentUsd }: { plan: PlanUsage; equivalentUsd
           percent: l.percent,
           resetsAt: l.resets_at,
           severity: l.severity,
-          isActive: l.is_active,
+          scopeModel:
+            l.scope_model ?? (l.scope as { model?: { display_name?: string } | null } | null | undefined)?.model?.display_name ?? null,
+          applies: l.applies,
         }))}
       />
       {extra?.enabled ? (
         <div className="text-[11px] text-muted-foreground">
-          额外用量 / Extra usage: {extra.used_credits ?? 0}
+          {tr.extraUsage}: {extra.used_credits ?? 0}
           {extra.monthly_limit ? ` / ${extra.monthly_limit}` : ""} {extra.currency ?? ""}
         </div>
       ) : null}
       {equivalentUsd ? (
         <div className="text-[11px] text-content-faint">
-          本月订阅用量按 API 价格约 / At API prices this month ≈ {fmtUsd(equivalentUsd)}，不计入下方费用 / not in the cost below
+          {tr.apiEquivalent(fmtUsd(equivalentUsd))}
         </div>
       ) : null}
     </div>

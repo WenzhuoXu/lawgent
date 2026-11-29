@@ -15,6 +15,7 @@ anthropic_fast_model: claude-sonnet-5  # fast tier: cite-check, rolling summary,
 
 claude_code_model: claude-opus-5-5     # provider claude_code: the chat model Claude Code runs
 claude_code_fast_model: claude-sonnet-5-5  # provider claude_code: rolling summary, chat titles
+claude_code_idle_compact_min_tokens: 200000  # compact a session this large 54 min after its turn, while the 1h cache is warm (claude_code/idle.py); 0 = off
 
 openai_model: gpt-6.1-sol              # high-effort primary (no bare "gpt-6.1" alias; gpt-5.5 retired 2026-09-11, gpt-5.6 family 2026-09-22, gpt-6-sol 2026-10-07)
 openai_fast_model: gpt-6-luna          # fast tier: cite-check, rolling summary, chat titles
@@ -57,6 +58,16 @@ max_repair_rounds: 1                    # repair passes a failed audit may trigg
 # verbosity and one sentence in the request — never an output-token,
 # tool-round or tool-budget limit.
 answer_length: auto                     # auto | brief | focused | full
+
+# Practice memory (legal_helper/learning/): notes learned from past chats,
+# delivered files and feedback reach every author request; one Claude Code run
+# a day (subscription) updates them and the front page's cards, attention
+# items and news. LEGAL_HELPER_LEARNING=0 turns it off for one process (set it
+# on a test server, or it will spend plan quota on its own daily run).
+learning_enabled: true
+learning_hour: 5                        # local hour at or after which the daily run starts, once no chat is running
+learning_ranker: semantic               # semantic (bge-m3 kept on the CPU, ~2.3 GB RAM) | keyword (no model)
+learning_lesson_tokens: 1200            # budget for the lessons selected into one request
 
 # Which model tier and reasoning effort each role runs at. Defaults live in
 # config.DEFAULT_ROLE_PROFILES; list only the roles you want to change.

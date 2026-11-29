@@ -20,6 +20,8 @@ export default defineConfig({
     proxy: {
       // LEGAL_HELPER_API points the dev UI at another backend (a test server).
       '/api': process.env.LEGAL_HELPER_API ?? 'http://0.0.0.0:8010',
+      // Published web pages, previewed beside the chat.
+      '/view': process.env.LEGAL_HELPER_API ?? 'http://0.0.0.0:8010',
     },
   },
 });

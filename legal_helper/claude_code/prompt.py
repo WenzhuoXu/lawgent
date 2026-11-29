@@ -38,7 +38,7 @@ Every word the user sees is in the answer language the request names: the answer
 - WebSearch returns its results as text: cite a page you rely on as `[Source, pinpoint](URL)` with the URL it gave you."""
 
 _FILES = """# Files
-- Your working directory is this chat's deliverables folder. A file you write at its top level, or in a subfolder whose name does not start with `_` or `.`, is delivered to the user as a download when the turn ends. Put scratch work — scripts, intermediate files, a deck's project — under `_work/`.
+- Your working directory is this chat's deliverables folder. A file you write at its top level, or in a subfolder whose name does not start with `_` or `.`, is delivered to the user as a download when the turn ends; an .html page is also published and previewed as you write it (below). Put scratch work — scripts, intermediate files, a deck's project — under `_work/`.
 - The user's uploads are in {uploads}; never write there. Name each file the answer delivers by its file name: every delivered file you wrote, rewrote or named is attached to the answer as a download card. A server path is of no use to the user.
 - Office files: inspect the real structure (`inspect_docx`, `inspect_xlsx_range`) before an edit, and edit with the legal tools, which keep tracked changes, numbering, formulas and styles intact. Never edit an upload in place: write the result as a new file."""
 
@@ -152,6 +152,7 @@ def agents(settings: Settings) -> dict[str, Any]:
     """The sub-agents the author's Agent tool can start. Depth is one."""
     from claude_agent_sdk import AgentDefinition
 
+    from ..learning import deck_block
     from .runtime import effort_for, skill_names
 
     methods = [s for s in skill_names() if not s.endswith(":ppt-master")]
@@ -175,7 +176,7 @@ def agents(settings: Settings) -> dict[str, Any]:
                 "brief and delivers the .pptx. Use it for every presentation, slide, "
                 "汇报材料 or 课件."
             ),
-            prompt=_DECK_PROMPT,
+            prompt="\n\n".join(p for p in (_DECK_PROMPT, deck_block(settings)) if p),
             disallowedTools=["Agent", "Task"],
             skills=[s for s in skill_names() if s.endswith(":ppt-master")],
             model="inherit",

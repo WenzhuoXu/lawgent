@@ -12,6 +12,7 @@ import { Archive, CheckCircle2, ChevronRight, Circle, CircleDot, Gauge, ListTodo
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import type { CompactionData, PlanUsageData, RateLimitData, SessionData, TodoItem } from "@/lib/dataParts";
+import { t as tr } from "@/i18n";
 
 function TodoIcon({ status }: { status: string }) {
   if (status === "completed") return <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-[var(--ok)]" />;
@@ -36,7 +37,7 @@ export function TodoList({ todos, streaming }: { todos: TodoItem[]; streaming: b
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px]"
       >
         <ListTodo className="size-4 shrink-0 text-primary" />
-        <span className="font-medium text-foreground">计划 / Plan</span>
+        <span className="font-medium text-foreground">{tr.plan}</span>
         <span className="text-[12px] text-content-faint">
           {done}/{todos.length}
         </span>
@@ -84,19 +85,14 @@ export function CompactionNote({ data }: { data: CompactionData }) {
     <div className="flex items-center gap-1.5 text-[12px] text-content-faint">
       <Archive className="size-3.5 shrink-0" />
       <span>
-        上下文已压缩 / Context compacted{size ? ` · ${size}` : ""}
+        {tr.contextCompacted}{size ? ` · ${size}` : ""}
         {data.trigger === "manual" ? " · manual" : ""}
       </span>
     </div>
   );
 }
 
-const WINDOW_LABEL: Record<string, string> = {
-  five_hour: "5 小时窗口 / 5-hour window",
-  seven_day: "7 天窗口 / 7-day window",
-  seven_day_opus: "7 天 Opus 窗口 / 7-day Opus window",
-  seven_day_sonnet: "7 天 Sonnet 窗口 / 7-day Sonnet window",
-};
+const WINDOW_LABEL: Record<string, string> = tr.limitKind;
 
 function resetTime(unix?: number | null): string | undefined {
   if (!unix) return undefined;
@@ -123,10 +119,10 @@ export function RateLimitNotice({ data }: { data: RateLimitData }) {
     >
       <Gauge className="size-4 shrink-0" />
       <span>
-        {rejected ? "Claude 订阅额度已用完 / Subscription limit reached" : "Claude 订阅额度接近上限 / Nearing the subscription limit"}
+        {rejected ? tr.limitReached : tr.limitNear}
         {window ? ` · ${window}` : ""}
         {pct ? ` · ${pct}` : ""}
-        {resets ? ` · ${resets} 重置 / resets` : ""}
+        {resets ? ` · ${tr.resets(resets)}` : ""}
       </span>
     </div>
   );
@@ -136,10 +132,10 @@ export function RateLimitNotice({ data }: { data: RateLimitData }) {
 export function SessionNotice({ data }: { data: SessionData }) {
   const problems: string[] = [];
   if (data.auth && data.auth !== "subscription") {
-    problems.push(`本轮按 API 计费（${data.auth}），未使用订阅 / Billed to an API key, not the subscription`);
+    problems.push(tr.billedToApi(data.auth));
   }
   for (const s of data.mcpServers ?? []) {
-    if (s.status !== "connected") problems.push(`工具服务 ${s.name} 未连接（${s.status}）/ Tool server ${s.name}: ${s.status}`);
+    if (s.status !== "connected") problems.push(tr.serverDown(s.name, s.status));
   }
   if (!problems.length) return null;
   return (
@@ -155,21 +151,22 @@ export function SessionNotice({ data }: { data: SessionData }) {
 }
 
 /** A plan limit window, whatever the CLI calls it. */
-const LIMIT_LABEL: Record<string, string> = {
-  session: "5 小时会话 / 5-hour session",
-  five_hour: "5 小时会话 / 5-hour session",
-  weekly: "每周 / Weekly",
-  seven_day: "每周 / Weekly",
-  weekly_opus: "每周 Opus / Weekly Opus",
-  seven_day_opus: "每周 Opus / Weekly Opus",
-  weekly_sonnet: "每周 Sonnet / Weekly Sonnet",
-  seven_day_sonnet: "每周 Sonnet / Weekly Sonnet",
-};
+const LIMIT_LABEL: Record<string, string> = tr.limitKind;
 
 export type PlanLimitRow = PlanUsageData["limits"][number];
 
+/** A scoped row (`weekly_scoped`) names its model: a cap on one model only. */
 function limitLabel(l: PlanLimitRow): string {
-  return LIMIT_LABEL[l.kind] ?? LIMIT_LABEL[l.group ?? ""] ?? l.kind.replaceAll("_", " ");
+  const label = LIMIT_LABEL[l.kind] ?? LIMIT_LABEL[l.group ?? ""];
+  const model = l.scopeModel;
+  if (!label) return `${l.kind.replaceAll("_", " ")}${model ? ` · ${model}` : ""}`;
+  return model ? tr.limitOnly(label, model) : label;
+}
+
+/** Whether the row limits the helper's own models. Rows logged before
+ * `applies` existed: a model-scoped one is not assumed to. */
+function appliesHere(l: PlanLimitRow): boolean {
+  return l.applies ?? !l.scopeModel;
 }
 
 function resetsLabel(iso?: string | null): string | undefined {
@@ -186,31 +183,46 @@ function needsAttention(l: PlanLimitRow): boolean {
   return (l.severity && l.severity !== "normal") || (typeof l.percent === "number" && l.percent >= 90) || false;
 }
 
-/** The plan's limit windows as bars: percent used and when each resets. */
+/** The plan's limit windows as bars: percent used and when each resets.
+ * Every row the server sent, in its order; a cap on a model the helper does
+ * not run is greyed and says so. */
 export function PlanLimitBars({ limits }: { limits: PlanLimitRow[] }) {
-  const shown = limits.filter((l) => l.isActive !== false);
-  if (!shown.length) return <div className="text-[12px] text-content-faint">暂无额度数据 / No limit data</div>;
+  if (!limits.length) return <div className="text-[12px] text-content-faint">{tr.noLimits}</div>;
   return (
     <div className="flex flex-col gap-2">
-      {shown.map((l, i) => {
+      {limits.map((l, i) => {
         const pct = typeof l.percent === "number" ? Math.max(0, Math.min(100, Math.round(l.percent))) : undefined;
-        const hot = needsAttention(l);
+        const here = appliesHere(l);
+        const hot = here && needsAttention(l);
         const resets = resetsLabel(l.resetsAt);
         return (
           <div key={`${l.kind}-${i}`} className="flex flex-col gap-1">
             <div className="flex items-baseline gap-2 text-[12px]">
-              <span className="text-foreground">{limitLabel(l)}</span>
-              <span className={cn("tabular-nums", hot ? "text-[var(--dnf)]" : "text-content-secondary")}>
+              <span className={here ? "text-foreground" : "text-content-faint"}>{limitLabel(l)}</span>
+              <span
+                className={cn(
+                  "tabular-nums",
+                  hot ? "text-[var(--dnf)]" : here ? "text-content-secondary" : "text-content-faint",
+                )}
+              >
                 {pct !== undefined ? `${pct}%` : "—"}
               </span>
-              {resets ? <span className="ml-auto text-[11px] text-content-faint">{resets} 重置 / resets</span> : null}
+              {resets ? <span className="ml-auto text-[11px] text-content-faint">{tr.resets(resets)}</span> : null}
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
-                className={cn("h-full rounded-full transition-all", hot ? "bg-[var(--dnf)]" : "bg-primary")}
+                className={cn(
+                  "h-full rounded-full transition-all",
+                  hot ? "bg-[var(--dnf)]" : here ? "bg-primary" : "bg-muted-foreground/30",
+                )}
                 style={{ width: `${pct ?? 0}%` }}
               />
             </div>
+            {!here ? (
+              <div className="text-[11px] text-content-faint">
+                {tr.notOurModel(l.scopeModel ?? "")}
+              </div>
+            ) : null}
           </div>
         );
       })}
@@ -218,15 +230,16 @@ export function PlanLimitBars({ limits }: { limits: PlanLimitRow[] }) {
   );
 }
 
-/** In the chat, the plan's limits only when one needs attention. */
+/** In the chat, the plan's limits only when one that limits the helper's own
+ * models needs attention. */
 export function PlanUsageNotice({ data }: { data: PlanUsageData }) {
-  const hot = (data.limits ?? []).filter((l) => l.isActive !== false && needsAttention(l));
+  const hot = (data.limits ?? []).filter((l) => appliesHere(l) && needsAttention(l));
   if (!hot.length) return null;
   return (
     <div className="flex flex-col gap-2 rounded-lg border px-3 py-2">
       <div className="flex items-center gap-2 text-[12.5px] text-content-secondary">
         <Gauge className="size-4 shrink-0" />
-        <span>Claude 订阅额度 / Subscription limits</span>
+        <span>{tr.planLimits}</span>
       </div>
       <PlanLimitBars limits={hot} />
     </div>

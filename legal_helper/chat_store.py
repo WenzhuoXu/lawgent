@@ -473,6 +473,15 @@ class ChatStore:
             raise KeyError(event_id)
         return _row_to_event(row)
 
+    def last_event(self, chat_id: str, event_type: str) -> Optional[WorkflowEvent]:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM workflow_events WHERE chat_id = ? AND event_type = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (chat_id, event_type),
+            ).fetchone()
+        return _row_to_event(row) if row else None
+
     def list_events(self, chat_id: str, limit: int = 300) -> list[WorkflowEvent]:
         with self._connect() as con:
             rows = con.execute(

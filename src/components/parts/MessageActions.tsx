@@ -1,12 +1,17 @@
 /**
  * Per-assistant-message action bar: copy, export DOCX/PDF (binds the server
  * export endpoint), regenerate, and a duration chip. Export on a DO-NOT-FILE
- * turn opens a watermark-gating confirm dialog.
+ * turn opens a watermark-gating confirm dialog. The two rating buttons feed
+ * the daily practice-memory run: a 👎 asks what missed, because the note is
+ * what the run learns from.
  */
 
 import { useState } from "react";
-import { Clock, Copy, Download, RefreshCw } from "lucide-react";
-import { formatDuration } from "@/lib/utils";
+import { Icon } from "@/components/ui/icon";
+import { formatDuration, modelName } from "@/lib/utils";
+
+const iconBtn =
+  "press flex size-[34px] items-center justify-center rounded-full hover:bg-foreground/[0.08] hover:text-foreground";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +29,7 @@ import {
 import { client } from "@/api/client";
 import { answerText, type MessagePart } from "@/lib/foldChunks";
 import type { AuditData, UsageData } from "@/lib/dataParts";
+import { t as tr } from "@/i18n";
 
 export function MessageActions({
   chatId,
@@ -44,9 +50,19 @@ export function MessageActions({
 
   const text = answerText(parts);
 
+  const [rated, setRated] = useState<"up" | "down" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const rate = (rating: "up" | "down", withNote = "") => {
+    if (!chatId || !messageId) return;
+    setRated(rating);
+    client.messageFeedback(chatId, messageId, rating, withNote).catch(() => setRated(null));
+  };
+
   // Watermark copy MUST match the confirm dialog's promise so what the user
   // approves is exactly what the exported file carries.
-  const WATERMARK = "草稿 · 引证未经核验 / DRAFT — CITATIONS UNVERIFIED";
+  const WATERMARK = tr.watermark;
 
   const doExport = async (fmt: "pdf" | "docx") => {
     if (!chatId || !messageId) return;
@@ -61,44 +77,98 @@ export function MessageActions({
   };
 
   return (
-    <div className="mt-1 flex items-center gap-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
+    <div className="mt-1 flex items-center gap-0.5 text-muted-foreground">
       <button
-        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-accent"
-        onClick={() => navigator.clipboard?.writeText(text)}
+        className={iconBtn}
+        onClick={() => {
+          navigator.clipboard?.writeText(text).then(() => setCopied(true)).catch(() => {});
+          window.setTimeout(() => setCopied(false), 1500);
+        }}
+        title={copied ? tr.copied : tr.copy}
+        aria-label={tr.copy}
       >
-        <Copy className="size-3.5" /> 复制
+        <Icon name={copied ? "check" : "content_copy"} size={18} />
       </button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-accent">
-            <Download className="size-3.5" /> 导出
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          <DropdownMenuItem onClick={() => requestExport("docx")}>导出为 DOCX</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => requestExport("pdf")}>导出为 PDF</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <button
+        className={`${iconBtn} ${rated === "up" ? "text-primary" : ""}`}
+        title={tr.good}
+        aria-label={tr.good}
+        onClick={() => rate("up")}
+      >
+        <Icon name="thumb_up" fill={rated === "up"} size={18} />
+      </button>
+      <button
+        className={`${iconBtn} ${rated === "down" ? "text-primary" : ""}`}
+        title={tr.bad}
+        aria-label={tr.bad}
+        onClick={() => setNoteOpen(true)}
+      >
+        <Icon name="thumb_down" fill={rated === "down"} size={18} />
+      </button>
       {onRegenerate ? (
-        <button
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-accent"
-          onClick={onRegenerate}
-        >
-          <RefreshCw className="size-3.5" /> 重新生成
+        <button className={iconBtn} onClick={onRegenerate} title={tr.regenerate} aria-label={tr.regenerate}>
+          <Icon name="refresh" size={18} />
         </button>
       ) : null}
-      {durationLabel ? (
-        <span className="ml-1 flex items-center gap-1 text-xs text-content-faint" title="本轮用时 / Turn duration">
-          <Clock className="size-3.5" /> {durationLabel}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button className={iconBtn} title={tr.export} aria-label={tr.export}>
+            <Icon name="download" size={18} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="rounded-2xl border-0 bg-surface-bright p-1.5 shadow-[var(--elevation-2)]">
+          <DropdownMenuItem className="rounded-[10px] px-3 py-2" onClick={() => requestExport("docx")}>
+            <Icon name="description" size={18} /> {tr.exportDocx}
+          </DropdownMenuItem>
+          <DropdownMenuItem className="rounded-[10px] px-3 py-2" onClick={() => requestExport("pdf")}>
+            <Icon name="picture_as_pdf" size={18} /> {tr.exportPdf}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {usage?.model || durationLabel ? (
+        <span className="ml-2 text-xs text-muted-foreground/80" title={tr.duration}>
+          {[modelName(usage?.model), durationLabel].filter(Boolean).join(" · ")}
         </span>
       ) : null}
+
+      <Dialog open={noteOpen} onOpenChange={setNoteOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{tr.badTitle}</DialogTitle>
+            <DialogDescription>
+              {tr.badHint}
+            </DialogDescription>
+          </DialogHeader>
+          <textarea
+            className="min-h-20 w-full rounded-md border bg-background p-2 text-sm"
+            value={note}
+            autoFocus
+            onChange={(e) => setNote(e.target.value)}
+          />
+          <DialogFooter>
+            <button className="rounded-md bg-accent px-3 py-1.5 text-sm" onClick={() => setNoteOpen(false)}>
+              {tr.cancel}
+            </button>
+            <button
+              className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground"
+              onClick={() => {
+                rate("down", note.trim());
+                setNoteOpen(false);
+                setNote("");
+              }}
+            >
+              {tr.submit}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmFmt != null} onOpenChange={(o) => !o && setConfirmFmt(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>⛔ 该文稿未通过引证核验</DialogTitle>
+            <DialogTitle>⛔ {tr.unverifiedTitle}</DialogTitle>
             <DialogDescription>
-              导出文件将加注「草稿 — 引证未经核验 / DRAFT — CITATIONS UNVERIFIED」水印。
+              {tr.unverifiedBody}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -109,13 +179,13 @@ export function MessageActions({
                 setConfirmFmt(null);
               }}
             >
-              仍然导出（加水印）
+              {tr.exportAnyway}
             </button>
             <button
               className="rounded-md bg-accent px-3 py-1.5 text-sm"
               onClick={() => setConfirmFmt(null)}
             >
-              取消
+              {tr.cancel}
             </button>
           </DialogFooter>
         </DialogContent>

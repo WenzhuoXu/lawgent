@@ -28,11 +28,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import queue
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from .. import answer_contract
 from ..answer_lint import AnswerLinter
@@ -49,8 +50,10 @@ from ..logging_setup import (
 from ..providers.base import StreamEvent
 from ..providers.progress import ToolProgressThrottle
 from ..runs import RunStore
+from .. import steering
 from ..turn_context import TurnContext, open_turn
 from ..usage import record_usage, usage_context_var
+from . import idle
 from . import prompt as cc_prompt
 from .runtime import (
     AGENT_TOOLS,
@@ -60,13 +63,18 @@ from .runtime import (
     remember_plan_usage,
     remember_rate_limit,
     request_plan_usage,
+    session_usage_delta,
+    with_applies,
 )
 from .tools import legal_tool_server
 
+from ..learning import memory_block
 PROVIDER = "claude_code"
 _POLL_S = 0.2
 #: How long a cancelled turn may take to wind down before the CLI is dropped.
 _CANCEL_GRACE_S = 10.0
+#: An idle compaction that has not finished by then is stopped.
+_COMPACT_TIMEOUT_S = 600.0
 
 
 class _Cancelled(Exception):
@@ -90,6 +98,55 @@ def previous_session(recent_messages: Optional[Iterable[ChatMessage]]) -> Option
     return None
 
 
+def _record_session_usage(
+    settings: Settings,
+    session_id: Optional[str],
+    model_usage: Optional[dict[str, Any]],
+    *,
+    resumed: bool,
+    fallback_model: str,
+    fallback_usage: Optional[dict[str, Any]],
+    purpose: Optional[str] = None,
+) -> Optional[float]:
+    """Ledger rows for what one run added to its session; returns its
+    API-equivalent cost, or None when only the main model's usage is known."""
+    deltas = session_usage_delta(settings, session_id, model_usage or {}, resumed=resumed)
+    known = deltas is not None
+    if deltas is None:
+        u = fallback_usage or {}
+        deltas = {
+            fallback_model: {
+                "inputTokens": u.get("input_tokens"),
+                "outputTokens": u.get("output_tokens"),
+                "cacheReadInputTokens": u.get("cache_read_input_tokens"),
+                "cacheCreationInputTokens": u.get("cache_creation_input_tokens"),
+            }
+        }
+    cost = 0.0
+    for name, mu in deltas.items():
+        tokens = {
+            "input_tokens": mu.get("inputTokens"),
+            "output_tokens": mu.get("outputTokens"),
+            "cache_read_input_tokens": mu.get("cacheReadInputTokens"),
+            "cache_creation_input_tokens": mu.get("cacheCreationInputTokens"),
+        }
+        if not any(tokens.values()):
+            continue
+        cost += float(mu.get("costUSD") or 0)
+        record_usage(
+            PROVIDER,
+            str(mu.get("canonicalModel") or name),
+            tokens,
+            state_dir=settings.state_dir,
+            context={
+                "billing": "subscription",
+                "api_equivalent_usd": mu.get("costUSD"),
+                **({"purpose": purpose} if purpose else {}),
+            },
+        )
+    return round(cost, 6) if known else None
+
+
 def _turn_prompt(
     *,
     user_message: str,
@@ -99,6 +156,7 @@ def _turn_prompt(
     attachments: list[Path],
     files_block: str,
     digest: Optional[tuple[str, str]],
+    practice_notes: str = "",
 ) -> str:
     """The user message Claude Code receives for this turn.
 
@@ -110,6 +168,8 @@ def _turn_prompt(
         parts.extend(p for p in digest if p)
     elif files_block:
         parts.append(files_block)
+    if practice_notes:
+        parts.append(practice_notes)
     parts.append(answer_contract.author_tail(user_language=language, tier=tier))
     if skill_hint and skill_hint != "cite-check":
         parts.append(
@@ -170,6 +230,10 @@ class _Translator:
         self.saw_init = False
         self.status: Optional[str] = None
         self.last_request_input = 0
+        #: The prompt cache's lifetime as this turn's writes show it: "1h" on
+        #: a subscription within its limits, "5m" otherwise; None if nothing
+        #: was written.
+        self.cache_ttl: Optional[str] = None
         self.result: Any = None
         self.exception: Optional[BaseException] = None
         self.assistant_error: Optional[str] = None
@@ -266,6 +330,11 @@ class _Translator:
             )
             if total:
                 self.last_request_input = total
+            written = usage.get("cache_creation") or {}
+            if int(written.get("ephemeral_1h_input_tokens") or 0) > 0:
+                self.cache_ttl = "1h"
+            elif int(written.get("ephemeral_5m_input_tokens") or 0) > 0 and self.cache_ttl is None:
+                self.cache_ttl = "5m"
         elif et == "content_block_start":
             index = int(ev.get("index", 0))
             block = ev.get("content_block") or {}
@@ -529,11 +598,14 @@ class _Translator:
 
     def on_plan_usage(self, raw: Any) -> None:
         """The subscription's limits after the turn: kept for the usage panel,
-        and logged so the chat can say when a limit is close."""
+        and logged so the chat can say when a limit is close — a limit on a
+        model this turn did not run (sub-agents inherit it) is marked
+        ``applies: false``."""
         if not isinstance(raw, dict):
             return
         usage = normalize_plan_usage(raw)
         remember_plan_usage(self.settings, usage)
+        usage = with_applies(usage, [self.model])
         log_workflow_event(
             "plan_usage",
             {
@@ -643,6 +715,134 @@ class ClaudeCodeExecutor:
             ch for ch in str(chat_id) if ch.isalnum() or ch in {"_", "-"}
         )
 
+    def _session_parts(self, cwd: Path) -> tuple[str, Any, dict[str, Any], tuple[Path, ...]]:
+        """System prompt, legal tool server, sub-agents and extra directories
+        of this chat's sessions. A resumed session reads its context from the
+        prompt cache only while the prefix — system prompt and tools — is the
+        one the earlier turn wrote, so every run on a session builds it here."""
+        uploads = self._uploads_dir()
+        system = cc_prompt.author_system_prompt(self.settings, uploads_dir=uploads or cwd)
+        server = legal_tool_server(self.settings)
+        agents = cc_prompt.agents(self.settings)
+        add_dirs = tuple(d for d in (uploads, self.settings.state_dir / "tool_results") if d is not None)
+        return system, server, agents, add_dirs
+
+    def compact_session(self, session_id: str, stop: threading.Event) -> dict[str, Any]:
+        """Compact a resumed session with ``/compact`` (the idle compaction).
+
+        Run while the session's prompt cache is still warm, so the context is
+        read at the cache price. Returns the outcome, the context size before
+        and the request's usage.
+        """
+        from claude_agent_sdk import ResultMessage, SystemMessage
+
+        cwd = Path(self.settings.outputs_dir)
+        with override_current_settings(self.settings):
+            system, server, agents, add_dirs = self._session_parts(cwd)
+            opts = options(
+                self.settings,
+                model=self.model,
+                system_prompt=system,
+                cwd=cwd,
+                mcp_server=server,
+                resume=session_id,
+                add_dirs=add_dirs,
+                agents=agents,
+                partial=False,
+            )
+            q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+            never = threading.Event()
+            worker = threading.Thread(
+                target=contextvars.copy_context().run,
+                args=(_drive, opts, f"/compact {idle.COMPACT_INSTRUCTIONS}", q, never, stop),
+                daemon=True,
+                name="claude-code-idle-compact",
+            )
+            worker.start()
+            out: dict[str, Any] = {"outcome": "no_boundary"}
+            deadline = time.monotonic() + _COMPACT_TIMEOUT_S
+            while True:
+                if time.monotonic() > deadline and not stop.is_set():
+                    stop.set()
+                    out["error"] = "timed out"
+                try:
+                    kind, item = q.get(timeout=_POLL_S)
+                except queue.Empty:
+                    continue
+                if kind == "end":
+                    break
+                if kind == "exc":
+                    out["error"] = str(item)[:300]
+                elif kind == "msg" and isinstance(item, SystemMessage) and item.subtype == "compact_boundary":
+                    meta = (item.data or {}).get("compact_metadata") or {}
+                    out.update(outcome="compacted", trigger=meta.get("trigger"), pre_tokens=meta.get("pre_tokens"))
+                elif kind == "msg" and isinstance(item, ResultMessage):
+                    usage = dict(item.usage or {})
+                    out["session_id"] = item.session_id or session_id
+                    out["model_usage"] = item.model_usage
+                    out["usage"] = {
+                        k: int(usage.get(k) or 0)
+                        for k in (
+                            "input_tokens",
+                            "output_tokens",
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                        )
+                    }
+                    if item.is_error:
+                        out["error"] = str(item.result or item.subtype)[:300]
+            worker.join(timeout=_CANCEL_GRACE_S)
+        if stop.is_set() and out["outcome"] != "compacted":
+            out["outcome"] = "stopped"
+        elif out.get("error") and out["outcome"] != "compacted":
+            out["outcome"] = "failed"
+        return out
+
+    def _arm_idle_compaction(self, chat_id: Optional[str], translator: "_Translator") -> None:
+        model = translator.model or self.model
+        settings = self.settings
+
+        def done(result: dict[str, Any]) -> None:
+            usage = result.get("usage") or {}
+            if result.get("model_usage") or any(usage.values()):
+                _record_session_usage(
+                    settings,
+                    result.get("session_id"),
+                    result.get("model_usage"),
+                    resumed=True,
+                    fallback_model=model,
+                    fallback_usage=usage,
+                    purpose="idle_compaction",
+                )
+            log_workflow_event(
+                "context_compaction",
+                {
+                    "reason": "claude_code_idle_compact",
+                    "outcome": result.get("outcome"),
+                    "trigger": result.get("trigger"),
+                    "pre_tokens": result.get("pre_tokens"),
+                    "session_id": result.get("session_id"),
+                    "seconds": result.get("seconds"),
+                    "usage": usage or None,
+                    **({"error": result["error"]} if result.get("error") else {}),
+                },
+            )
+
+        skipped = idle.arm(
+            chat_id,
+            session_id=translator.session_id,
+            context_tokens=translator.last_request_input,
+            cache_ttl=translator.cache_ttl,
+            rate_limit_status=(translator.rate_limit or {}).get("status"),
+            settings=self.settings,
+            compact=self.compact_session,
+            on_result=done,
+        )
+        if skipped is None:
+            logging.getLogger(__name__).info(
+                "idle compaction armed for chat %s (%d tokens)", chat_id, translator.last_request_input
+            )
+
     def _run(
         self,
         opts: Any,
@@ -696,6 +896,7 @@ class ClaudeCodeExecutor:
         generated_files: Optional[list[dict]] = None,
         recent_messages: Optional[list[ChatMessage]] = None,
         memory_summary: str = "",
+        fresh_memory: Optional[Callable[[], str]] = None,
         skill_hint: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         resume_run_id: Optional[str] = None,
@@ -713,7 +914,6 @@ class ClaudeCodeExecutor:
         answered = False
         try:
             cwd = Path(self.settings.outputs_dir)
-            uploads = self._uploads_dir()
             attachment_paths = [Path(p) for p in (attachments or [])]
             language = _turn_language(user_message, recent_messages, self.settings.default_language)
             tier = answer_contract.length_tier(self.settings.answer_length)
@@ -723,6 +923,32 @@ class ClaudeCodeExecutor:
                 available_files=available_files,
                 generated_files=generated_files,
             )
+            fresh_digest: list[tuple[str, str]] = []
+
+            def digest() -> tuple[str, str]:
+                """What a fresh session opens with. A resumed session has the
+                chat already, so the summary is made only here: `fresh_memory`
+                brings it up to date with the transcript when the chat has
+                answers this session has not seen."""
+                if not fresh_digest:
+                    summary = memory_summary
+                    if fresh_memory is not None and any(m.role == "assistant" for m in recent_messages or []):
+                        try:
+                            summary = fresh_memory()
+                        except Exception:  # noqa: BLE001 — the summary as it was still serves
+                            logging.getLogger(__name__).exception("fresh-session memory failed")
+                    fresh_digest.append(
+                        (stable, volatile)
+                        if summary == memory_summary
+                        else _build_context_parts(
+                            summary,
+                            recent_messages or [],
+                            available_files=available_files,
+                            generated_files=generated_files,
+                        )
+                    )
+                return fresh_digest[0]
+
             files_block = _render_available_files(available_files, generated_files)
             session = previous_session(recent_messages)
             turn = TurnContext(
@@ -735,13 +961,11 @@ class ClaudeCodeExecutor:
                 cancel_event=cancel_event,
                 run_store=run_store,
             )
+            # Nothing else may drive this chat's session while the turn runs:
+            # an idle compaction pending or under way is cancelled first.
+            idle.claim(chat_id)
             with open_turn(turn), override_current_settings(self.settings):
-                system = cc_prompt.author_system_prompt(self.settings, uploads_dir=uploads or cwd)
-                server = legal_tool_server(self.settings)
-                agents = cc_prompt.agents(self.settings)
-                add_dirs = tuple(
-                    d for d in (uploads, self.settings.state_dir / "tool_results") if d is not None
-                )
+                system, server, agents, add_dirs = self._session_parts(cwd)
                 log_workflow_event(
                     "author_started",
                     {
@@ -756,6 +980,16 @@ class ClaudeCodeExecutor:
                 )
                 run_store.set_phase("answer")
                 translator = _Translator(self.settings, self.model, language)
+                # What the daily run has learned about this user, selected for
+                # this request (`learning/select.py`). In the request, not the
+                # system prompt: it changes per request and the prefix caches.
+                practice_notes = memory_block(
+                    self.settings,
+                    user_message,
+                    attachments=attachment_paths,
+                    skill_hint=skill_hint,
+                    chat_id=chat_id,
+                )
                 for resume in ([session, None] if session else [None]):
                     prompt = _turn_prompt(
                         user_message=user_message,
@@ -764,7 +998,8 @@ class ClaudeCodeExecutor:
                         skill_hint=skill_hint,
                         attachments=attachment_paths,
                         files_block=files_block,
-                        digest=None if resume else (stable, volatile),
+                        digest=None if resume else digest(),
+                        practice_notes=practice_notes,
                     )
                     opts = options(
                         self.settings,
@@ -775,6 +1010,7 @@ class ClaudeCodeExecutor:
                         resume=resume,
                         add_dirs=add_dirs,
                         agents=agents,
+                        hooks=steering.claude_code_hooks(chat_id),
                     )
                     yield from self._run(opts, prompt, translator, cancel_event)
                     if cancel_event.is_set():
@@ -799,20 +1035,18 @@ class ClaudeCodeExecutor:
                 )
                 return
             result = translator.result
-            for name, mu in (result.model_usage or {}).items():
-                record_usage(
-                    PROVIDER,
-                    str(mu.get("canonicalModel") or name),
-                    {
-                        "input_tokens": mu.get("inputTokens"),
-                        "output_tokens": mu.get("outputTokens"),
-                        "cache_read_input_tokens": mu.get("cacheReadInputTokens"),
-                        "cache_creation_input_tokens": mu.get("cacheCreationInputTokens"),
-                    },
-                    state_dir=self.settings.state_dir,
-                    context={"billing": "subscription", "api_equivalent_usd": mu.get("costUSD")},
-                )
+            turn_cost = _record_session_usage(
+                self.settings,
+                translator.session_id,
+                result.model_usage,
+                resumed=resume is not None,
+                fallback_model=translator.model or self.model,
+                fallback_usage=result.usage,
+            )
             answered = True
+            # Before `done`: the consumer may close the stream as soon as it
+            # has the answer, and nothing after that yield would run.
+            self._arm_idle_compaction(chat_id, translator)
             yield StreamEvent(
                 "done",
                 {
@@ -823,7 +1057,7 @@ class ClaudeCodeExecutor:
                     "usage": translator.usage_payload(),
                     "duration_ms": int((time.monotonic() - started) * 1000),
                     "cc_session_id": translator.session_id,
-                    "api_equivalent_usd": result.total_cost_usd,
+                    "api_equivalent_usd": turn_cost,
                     "num_turns": result.num_turns,
                 },
             )

@@ -4,27 +4,18 @@
  * call that runs a sub-agent (a workflow, a deck, a procedure) is a node of
  * its own with its progress inside. Thinking is the spine; tools are detail.
  *
- * While the turn runs the chain is open and its newest step shimmers; once it
- * is done the chain folds behind a one-line receipt.
+ * While the turn runs the chain is open, its header reads "Working · 0:42"
+ * and its foot names the step in progress; once done it folds behind a
+ * one-line receipt ("Worked for 1m 52s · 18 tool calls · 3 citations verified").
  */
 
-import { useState, type ReactNode } from "react";
-import {
-  CheckCircle2,
-  ChevronRight,
-  FileText,
-  Globe,
-  Loader2,
-  Scale,
-  Search,
-  Wrench,
-  XCircle,
-} from "lucide-react";
-import { Shimmer } from "@/components/ai-elements/shimmer";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ToolInput, ToolOutput } from "@/components/ai-elements/tool";
-import { displayToolName, isSourceRetrievalTool } from "@/lib/toolLabels";
+import { Icon } from "@/components/ui/icon";
+import { displayToolName } from "@/lib/toolLabels";
 import { cn, formatDuration } from "@/lib/utils";
 import type { MessagePart } from "@/lib/foldChunks";
+import { t as tr } from "@/i18n";
 
 export type ToolPart = Extract<MessagePart, { type: `tool-${string}` }>;
 
@@ -63,7 +54,7 @@ export function thoughtSections(text: string): { title?: string; body: string }[
 }
 
 /** A short argument summary for a tool row. */
-function argDetail(input: unknown): string | undefined {
+export function argDetail(input: unknown): string | undefined {
   if (!input || typeof input !== "object") return undefined;
   const a = input as Record<string, unknown>;
   // `file_path`, `pattern`, `command`, `skill` and `description` are Claude
@@ -81,28 +72,11 @@ function argDetail(input: unknown): string | undefined {
   return undefined;
 }
 
-function ToolGlyph({ name }: { name: string }) {
-  const cls = "size-3 shrink-0 text-content-faint";
-  if (name.startsWith("web_") || name === "web_search_call" || name === "WebSearch" || name === "WebFetch") {
-    return <Globe className={cls} />;
-  }
-  if (name.startsWith("tool_search") || name === "ToolSearch" || name === "Glob" || name === "Grep") {
-    return <Search className={cls} />;
-  }
-  if (isSourceRetrievalTool(name)) return <Scale className={cls} />;
-  if (
-    name.startsWith("read_") || name.startsWith("load_") || name.startsWith("inspect_") ||
-    name === "Read" || name === "Skill"
-  ) {
-    return <FileText className={cls} />;
-  }
-  return <Wrench className={cls} />;
-}
-
 export function StateIcon({ state, className }: { state: "running" | "complete" | "error"; className?: string }) {
-  if (state === "running") return <Loader2 className={cn("size-3 shrink-0 animate-spin text-primary", className)} />;
-  if (state === "error") return <XCircle className={cn("size-3 shrink-0 text-[var(--dnf)]", className)} />;
-  return <CheckCircle2 className={cn("size-3 shrink-0 text-[var(--ok)]", className)} />;
+  if (state === "running")
+    return <Icon name="progress_activity" size={16} className={cn("animate-spin text-primary", className)} />;
+  if (state === "error") return <Icon name="cancel" fill size={16} className={cn("text-[var(--dnf)]", className)} />;
+  return <Icon name="check_circle" fill size={16} className={cn("text-[var(--ok)]", className)} />;
 }
 
 function partState(p: ToolPart): "running" | "complete" | "error" {
@@ -128,25 +102,29 @@ function ToolRow({ part }: { part: ToolPart }) {
         onClick={() => canOpen && setOpen((v) => !v)}
         aria-expanded={open}
         className={cn(
-          "group flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[12px] text-content-secondary",
-          canOpen ? "hover:bg-muted/60" : "cursor-default",
+          "group flex min-w-0 items-center gap-2 rounded-lg py-[3px] pl-1 pr-2 text-left text-[13px] text-muted-foreground",
+          canOpen ? "hover:bg-surface-low" : "cursor-default",
         )}
       >
         <StateIcon state={state} />
-        <ToolGlyph name={name} />
-        <span className="shrink-0">{displayToolName(name, state === "running" ? "running" : "complete")}</span>
-        {detail ? <span className="min-w-0 truncate font-mono text-content-faint">· {detail}</span> : null}
+        <span className="shrink-0 whitespace-nowrap">
+          {displayToolName(name, state === "running" ? "running" : "complete")}
+        </span>
+        {detail ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/80">{detail}</span>
+        ) : (
+          <span className="flex-1" />
+        )}
         {canOpen ? (
-          <ChevronRight
-            className={cn(
-              "ml-auto size-3 shrink-0 text-content-faint opacity-0 transition-transform group-hover:opacity-100",
-              open && "rotate-90 opacity-100",
-            )}
+          <Icon
+            name="chevron_right"
+            size={16}
+            className={cn("opacity-0 transition-transform group-hover:opacity-100", open && "rotate-90 opacity-100")}
           />
         ) : null}
       </button>
       {open ? (
-        <div className="ml-5 mt-1 mb-1.5 space-y-2 text-[12px]">
+        <div className="mb-1.5 ml-6 mt-1 space-y-2 text-[12px]">
           {hasKeys(part.input) ? <ToolInput input={part.input} /> : null}
           {part.output || part.errorText ? (
             <ToolOutput output={part.output as ReactNode} errorText={part.errorText} />
@@ -155,6 +133,27 @@ function ToolRow({ part }: { part: ToolPart }) {
       ) : null}
     </div>
   );
+}
+
+/** A step's headline and the rest. Every step gets one: its own title (OpenAI
+ * summaries open with a bold heading), else its first sentence, else the
+ * opening words clipped. The thought itself stays readable below it. */
+function headline(title: string | undefined, body: string): { title?: string; body: string } {
+  if (title) return { title, body };
+  const plain = body.replace(/\*\*(.+?)\*\*/g, "$1").trim();
+  const m = plain.match(/^(.{4,80}?[。！？；.!?;:：])(\s|$)/s) ?? plain.match(/^([^\n]{4,80})\n/);
+  if (!m) {
+    // No short first sentence: a clipped headline, the whole thought below it.
+    if (plain.length <= 80) return { title: plain, body: "" };
+    const clause = plain.match(/^(.{4,60}?)[，,；;：:（(]/s)?.[1].trim();
+    if (clause) return { title: clause, body: plain };
+    // Clip at a word boundary (Latin) or anywhere (CJK), never mid-word.
+    const head = plain.slice(0, 50);
+    const cut = /[A-Za-z]$/.test(head) && head.includes(" ") ? head.slice(0, head.lastIndexOf(" ")) : head;
+    return { title: `${cut.replace(/[，,、\s]+$/, "")}…`, body: plain };
+  }
+  const first = m[1].replace(/[。.;；:：]$/, "").trim();
+  return { title: first, body: plain.slice(m[0].length).trim() };
 }
 
 function ThoughtBody({ text, active }: { text: string; active: boolean }) {
@@ -166,8 +165,8 @@ function ThoughtBody({ text, active }: { text: string; active: boolean }) {
     <p
       onClick={() => long && !active && setExpanded((v) => !v)}
       className={cn(
-        "whitespace-pre-wrap text-[12.5px] leading-relaxed text-content-secondary",
-        clamp && "line-clamp-3 cursor-pointer",
+        "whitespace-pre-wrap text-[13.5px] leading-relaxed text-muted-foreground",
+        clamp && "line-clamp-3",
         long && !active && "cursor-pointer",
       )}
     >
@@ -176,27 +175,18 @@ function ThoughtBody({ text, active }: { text: string; active: boolean }) {
   );
 }
 
-function Node({ last, dot, children }: { last: boolean; dot: ReactNode; children: ReactNode }) {
-  return (
-    <li className={cn("relative flex gap-2.5", !last && "pb-3")}>
-      <div className="flex w-3.5 shrink-0 flex-col items-center">
-        <div className="flex h-5 items-center">{dot}</div>
-        {!last ? <span className="w-px flex-1 bg-border" /> : null}
-      </div>
-      <div className="min-w-0 flex-1">{children}</div>
-    </li>
-  );
-}
-
-function Dot({ active }: { active: boolean }) {
-  return (
-    <span
-      className={cn(
-        "size-2 rounded-full",
-        active ? "animate-pulse bg-primary" : "bg-content-faint/60",
-      )}
-    />
-  );
+/** Elapsed time while the turn runs, from when this answer first rendered. */
+function useElapsed(running: boolean): { clock: string; ms: number } {
+  const start = useRef(Date.now());
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+  const ms = Date.now() - start.current;
+  const s = Math.floor(ms / 1000);
+  return { clock: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, ms };
 }
 
 export function ActivityChain({
@@ -206,81 +196,106 @@ export function ActivityChain({
   durationMs,
   toolCount,
   taskCount,
+  verifiedCount,
+  answering,
 }: {
   steps: ChainStep[];
   streaming: boolean;
-  /** the live status line, shown at the foot of the chain while it runs */
+  /** the step in progress, shown at the chain's foot while it runs */
   status?: ReactNode;
   durationMs?: number;
   toolCount: number;
   taskCount: number;
+  /** citations the audit verified, for the receipt */
+  verifiedCount?: number;
+  /** the answer has begun: the thinking is over, so the chain folds now */
+  answering?: boolean;
 }) {
   const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? streaming;
-  const bits: string[] = [];
-  const dur = formatDuration(durationMs);
-  bits.push(streaming ? "思考中 / Thinking" : dur ? `已思考 ${dur}` : "已思考 / Thought");
-  if (toolCount > 0) bits.push(`${toolCount} 次工具调用`);
-  if (taskCount > 0) bits.push(`${taskCount} 个子智能体`);
+  const expanded = open ?? (streaming && !answering);
+  const elapsed = useElapsed(streaming);
   if (!steps.length && !status) return null;
 
+  const bits: string[] = [];
+  const dur = formatDuration(durationMs);
+  const working = streaming && !answering;
+  if (working) bits.push(`${tr.workingNow} · ${elapsed.clock}`);
+  else if (streaming) bits.push(tr.thoughtFor(formatDuration(elapsed.ms)));
+  else bits.push(dur ? tr.thoughtFor(dur) : tr.thought);
+  if (!streaming) {
+    if (toolCount > 0) bits.push(tr.toolCalls(toolCount));
+    if (taskCount > 0) bits.push(tr.subAgents(taskCount));
+    if (verifiedCount) bits.push(tr.verifiedN(verifiedCount));
+  }
+  const label = bits.join(" · ");
+
   return (
-    <div className="not-prose flex flex-col gap-2">
+    <div className="not-prose flex flex-col gap-1.5">
       <button
         type="button"
         onClick={() => setOpen(!expanded)}
         aria-expanded={expanded}
-        className="flex items-center gap-2 text-left text-[13px] text-content-secondary"
+        className="group -ml-1 flex min-h-[30px] items-center gap-1.5 self-start rounded-full py-0.5 pl-1 pr-2.5 text-left text-sm text-muted-foreground hover:bg-surface"
       >
-        {streaming ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
-        ) : (
-          <span className="text-[var(--ok)]">✓</span>
-        )}
-        <span className="truncate">
-          {streaming ? <Shimmer as="span" className="text-[13px]">{bits.join(" · ")}</Shimmer> : bits.join(" · ")}
-        </span>
-        <ChevronRight
-          className={cn("size-3.5 shrink-0 text-content-faint transition-transform", expanded && "rotate-90")}
+        <span className={cn("truncate", working && "lh-shimmer")}>{label}</span>
+        <Icon
+          name="chevron_right"
+          size={18}
+          className={cn("transition-transform duration-[var(--spring-fast-d)] ease-[var(--spring-fast)]", expanded && "rotate-90")}
         />
       </button>
-      {expanded ? (
-        <ol className="ml-0.5 flex flex-col">
-          {steps.map((step, i) => {
-            const last = i === steps.length - 1 && !(streaming && status);
-            const active = streaming && i === steps.length - 1;
-            if (step.kind === "agent") {
+      {/* Folding: height and fade together on Material's emphasized curve (no
+          overshoot, which reads as a jolt when the content collapses). */}
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-500 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+          expanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+        )}
+      >
+        <div
+          className={cn(
+            "min-h-0 overflow-hidden transition-transform duration-500 ease-[cubic-bezier(0.2,0,0,1)]",
+            !expanded && "-translate-y-1",
+          )}
+        >
+          <ol className="ml-1.5 flex flex-col gap-0.5 border-l-2 border-border pb-1 pl-4">
+            {steps.length ? null : streaming ? (
+              <li className="py-1.5">
+                <div className="lh-shimmer-strong text-sm font-medium">{tr.thinking}</div>
+              </li>
+            ) : null}
+            {steps.map((step, i) => {
+              const active = streaming && i === steps.length - 1;
+              if (step.kind === "agent") {
+                return (
+                  <li key={step.key} className="enter-spring py-1.5">
+                    {step.node}
+                  </li>
+                );
+              }
+              // A step reads as the prototype's: a bold headline (the summary's
+              // own heading, else its first sentence) over a grey explanation.
+              // The step in progress is the one whose headline shimmers.
+              const { title, body } = headline(step.title, step.body);
               return (
-                <Node key={step.key} last={last} dot={<Dot active={step.running} />}>
-                  {step.node}
-                </Node>
+                <li key={step.key} className="enter-spring flex flex-col gap-0.5 py-1.5">
+                  {title ? (
+                    <div className={cn("text-sm font-medium text-foreground", active && "lh-shimmer-strong")}>{title}</div>
+                  ) : null}
+                  {body ? <ThoughtBody text={body} active={active} /> : null}
+                  {step.tools.length ? (
+                    <div className={cn("flex flex-col", (title || body) && "mt-0.5")}>
+                      {step.tools.map((tp) => (
+                        <ToolRow key={tp.toolCallId} part={tp} />
+                      ))}
+                    </div>
+                  ) : null}
+                </li>
               );
-            }
-            return (
-              <Node key={step.key} last={last} dot={<Dot active={active} />}>
-                {step.title ? (
-                  <div className="text-[13px] font-medium leading-5 text-foreground">
-                    {active ? <Shimmer as="span" className="text-[13px]">{step.title}</Shimmer> : step.title}
-                  </div>
-                ) : null}
-                {step.body ? <ThoughtBody text={step.body} active={active} /> : null}
-                {step.tools.length ? (
-                  <div className={cn("flex flex-col gap-0.5", (step.title || step.body) && "mt-1")}>
-                    {step.tools.map((t) => (
-                      <ToolRow key={t.toolCallId} part={t} />
-                    ))}
-                  </div>
-                ) : null}
-              </Node>
-            );
-          })}
-          {streaming && status ? (
-            <Node last dot={<Loader2 className="size-3 animate-spin text-primary" />}>
-              {status}
-            </Node>
-          ) : null}
-        </ol>
-      ) : null}
+            })}
+          </ol>
+        </div>
+      </div>
     </div>
   );
 }

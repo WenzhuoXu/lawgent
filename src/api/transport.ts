@@ -1,3 +1,4 @@
+import { acceptLanguage } from "@/i18n";
 /**
  * Custom AI SDK ChatTransport that speaks the Legal Helper Python SSE protocol.
  * Translates our SSE events into UIMessageChunks via the pure translator in
@@ -48,7 +49,7 @@ export function createLegalHelperTransport(deps: TransportDeps): ChatTransport<U
   ): Promise<ReadableStream<UIMessageChunk>> => {
     const resp = await fetch(`/api/chats/${chatId}/messages/stream`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "accept-language": acceptLanguage },
       body: JSON.stringify(body),
       signal: abortSignal,
     });

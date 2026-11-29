@@ -1,7 +1,17 @@
-"""Philippines: the Supreme Court E-Library (decisions) and Lawphil (statutes).
+"""Philippines: Lawphil (statutes and Supreme Court decisions); the E-Library adapter.
+
+ph.lawphil_sc — The LawPhil Project's Supreme Court collection (~67,000
+decisions and resolutions, 1901 on), searched through Lawphil's public JSON
+API (``/api/public/jurisprudence``: G.R. number, parties, ponente, date) and
+read from the decision page, or from its PDF when Lawphil has no page. Titles
+and numbers only, not full text: name a party, a G.R. number or the subject
+of the caption.
 
 ph.elibrary — elibrary.judiciary.gov.ph, the Supreme Court's official
-E-Library. Full-text search through its dtSearch engine (``dtisapi6.dll``,
+E-Library. NOT LIVE: since 2026-11 its Radware firewall answers 403 to every
+request from this host, robots.txt and the home page included, and the
+Court's own site (sc.judiciary.gov.ph) does the same at CloudFront. The
+adapter is kept, out of ``SOURCES``, for a host the E-Library does serve. Full-text search through its dtSearch engine (``dtisapi6.dll``,
 relevance-sorted, with hit passages) over SC decisions (and resolutions);
 fetch reads the decision page (``cmd=getdoc``). Philippine decisions do not
 number their paragraphs: the bracketed numbers in the text are footnotes, so a
@@ -435,4 +445,164 @@ def _lawphil_text(page: str) -> str:
     return normalize_lines(text)
 
 
-SOURCES = [ElibrarySource(), LawphilSource()]
+class LawphilDecisionsSource(Source):
+    id = "ph.lawphil_sc"
+    name = "The LawPhil Project — Supreme Court decisions (lawphil.net)"
+    jurisdictions = ("PH",)
+    kinds = ("case",)
+    modes = ("keyword",)
+    languages = ("en",)
+    homepage = f"{_LP}/judjuris/judjuris.html"
+    coverage = (
+        "Philippine Supreme Court decisions and resolutions (1901 on, ~67,000; Arellano Law Foundation "
+        "compilation), newest first. Search matches the caption: parties ('Philippine Airlines', 'Saudi Arabian "
+        "Airlines'), a G.R. number ('G.R. No. 245269') or words of the caption — not the text of the "
+        "decision. Refs are Lawphil paths ('juri2025/jul2025/gr_245269_2025'). Decisions have no paragraph "
+        "numbers: section='[12]' reads footnote 12; pinpoint to the Phil. Reports or SCRA page. filters: year."
+    )
+    probe = {"query": "Saudi Arabian Airlines", "kind": "case", "ref": "juri2025/jul2025/gr_245269_2025",
+             "section": "[5]", "min_chars": 10000}
+
+    def search(self, query, *, kind="any", mode="keyword", limit=10, filters=None):
+        if kind == "legislation":
+            return []
+        filters = filters or {}
+        q = query.strip().strip('"')
+        gr = re.search(r"\b(?:G\.?\s*R\.?\s*)?Nos?\.?\s*(L-)?(\d{3,6})\b", q, re.I)
+        term = gr.group(2) if gr and re.search(r"G\.?\s*R|No\.", q, re.I) else q
+        rows = _lp_api("jurisprudence", term, 50, str(filters.get("year") or ""))
+        words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", q) if len(w) > 2 and w.lower() not in ("vs", "the")]
+        scored: list[tuple[float, Hit]] = []
+        for r in rows:
+            number = " ".join(str(r.get("gr_number") or "").split())
+            if term != q and not re.search(rf"\b{re.escape(term)}\b", number):
+                continue
+            caption = " ".join(_html.unescape(str(r.get("citation") or "")).split())
+            path = re.sub(r"\.html?$", "", str(r.get("url") or "").strip("/"))
+            pdf = str(r.get("pdf_path") or "").strip("/")
+            if not path and pdf:
+                m = re.match(r"^(juri\d{4}/[a-z]{3}\d{4})/pdf/([a-z0-9_\-]+?)\.", pdf)
+                path = f"{m.group(1)}/{m.group(2)}" if m else ""
+            if not re.fullmatch(r"juri\d{4}/[a-z]{3}\d{4}/[a-z0-9_\-]+", path):
+                continue
+            hay = f"{number} {caption}".lower()
+            score = sum(1 for w in words if w in hay) / max(1, len(words)) + (1 if q.lower() in hay else 0)
+            date = (r.get("date") or "")[:10] or None
+            ponente = (r.get("ponente") or "").strip() or None
+            scored.append((score, Hit(
+                ref=self.ref(path), title=f"{_short_parties(caption) or caption}, {number}"[:300], source=self.id,
+                kind="case", url=f"{_LP}/judjuris/{path}.html", date=date,
+                citation=f"{number}, {_date_words_iso(date)}" if date else number, snippet=caption[:400],
+                extra={k: v for k, v in {"court": "Supreme Court of the Philippines", "ponente": ponente,
+                                         "pdf": f"{_LP}/judjuris/{pdf}" if pdf else None}.items() if v},
+            )))
+        scored.sort(key=lambda x: (-x[0], -(int((x[1].date or "0")[:4]) if x[1].date else 0)))
+        return [h for _, h in scored[:limit]]
+
+    def fetch(self, native_id, *, language=None):
+        path = re.sub(r"\.html?$", "", native_id.strip().strip("/"))
+        path = re.sub(r"^judjuris/", "", path)
+        if not re.fullmatch(r"juri\d{4}/[a-z]{3}\d{4}/[a-z0-9_\-]+", path):
+            raise ValueError("Lawphil decision refs look like 'juri2025/jul2025/gr_245269_2025'; take them from legal_search")
+        url = f"{_LP}/judjuris/{path}.html"
+        how = "Lawphil decision page"
+        try:
+            resp = request_with_retry("GET", url, headers=_UA, timeout=_LONG)
+            text = _lawphil_text(resp.content.decode("cp1252", errors="replace"))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise SourceUnavailable(f"Lawphil unreachable: {exc}") from exc
+            folder, name = path.rsplit("/", 1)
+            url = f"{_LP}/judjuris/{folder}/pdf/{name}.pdf"
+            try:
+                pdf = request_with_retry("GET", url, headers=_UA, timeout=_LONG)
+            except httpx.HTTPStatusError as exc2:
+                if exc2.response.status_code == 404:
+                    raise ValueError(f"Lawphil has neither a page nor a PDF for {path}") from exc2
+                raise SourceUnavailable(f"Lawphil unreachable: {exc2}") from exc2
+            from ..textify import bytes_to_text
+
+            text = normalize_lines(bytes_to_text(pdf.content, "application/pdf", name_hint=f"{name}.pdf"))
+            how = "Lawphil PDF (the Court's signed copy)"
+        except httpx.HTTPError as exc:
+            raise SourceUnavailable(f"Lawphil unreachable: {type(exc).__name__}: {exc}") from exc
+        if len(text) < 200:
+            raise ValueError(f"Lawphil's copy of {path} has no text")
+        text = _bracket_footnotes(text)
+        head = re.search(r"(G\.R\.\s*Nos?\.\s*[\w\-&, ]+?),\s*([A-Z][a-z]+\s+\d{1,2},\s*\d{4})", text)
+        parties = _caption_parties(text)
+        ponente = re.search(r"^([A-Z][A-Z.\-' ,]+?),\s*(?:C\.\s*)?J\.\s*:?\s*$", text, re.M)
+        division = re.search(r"^(EN BANC|(?:FIRST|SECOND|THIRD) DIVISION)\s*$", text, re.M)
+        citation = f"{head.group(1).strip()}, {head.group(2)}" if head else None
+        meta = {k: v for k, v in {
+            "citation": citation, "date": _date_words(head.group(2)) if head else None,
+            "court": "Supreme Court of the Philippines" + (f" ({division.group(1).title()})" if division else ""),
+            "ponente": ponente.group(1).title() if ponente else None, "parties": parties or None,
+            "read_from": how,
+            "note": ("No paragraph numbers in Philippine decisions: '[n]' in the text are footnotes "
+                     "(section='[n]' reads footnote n). Pinpoint to the Phil. Reports or SCRA page."),
+        }.items() if v}
+        title = ", ".join(x for x in (_short_parties(parties), citation) if x) or path
+        return LegalDoc(
+            ref=self.ref(path), title=title, source=self.id, text=text, url=url, kind="case", language="en",
+            metadata=meta, sections=_decision_sections(text) or None, ttl=30 * 24 * 3600,
+        )
+
+
+def _caption_parties(text: str) -> str:
+    """The caption at the top: 'X, PETITIONER,' / 'vs.' / 'Y, RESPONDENTS.' (never a case cited in the body)."""
+    lines = [ln.strip() for ln in text[:4000].split("\n") if ln.strip()]
+    stop = re.compile(r"^(?:DECISION|RESOLUTION|D E C I S I O N|R E S O L U T I O N)$|,\s*(?:C\.\s*)?J\.\s*:?$", re.I)
+    for i, ln in enumerate(lines[:40]):
+        if re.fullmatch(r"(?:vs?|versus)\.?", ln, re.I) and i > 0:
+            before = []
+            for prev in reversed(lines[max(0, i - 3):i]):
+                if re.match(r"^(?:G\.R\.|A\.M\.|A\.C\.|\[|EN BANC|(?:FIRST|SECOND|THIRD) DIVISION|Manila)", prev):
+                    break
+                before.insert(0, prev)
+            after = []
+            for nxt in lines[i + 1:i + 4]:
+                if stop.search(nxt):
+                    break
+                after.append(nxt)
+            return " ".join(" ".join(before + ["vs."] + after).split()).rstrip(".")
+        m = re.match(r"^(.{3,300}?\b(?:VS?\.|versus)\s.{3,300})$", ln)
+        if m and ln.upper() == ln:
+            return " ".join(m.group(1).split()).rstrip(".")
+    return ""
+
+
+def _bracket_footnotes(text: str) -> str:
+    """Lawphil ends a decision with its footnotes as '1 Rollo, p. 5.' lines; write them '[1] …' so a
+    footnote pinpoint (section='[12]') finds them. Only the closing run 1, 2, 3 … is touched."""
+    lines = text.split("\n")
+    idx = [i for i, ln in enumerate(lines) if re.match(r"^\d{1,3}\s+\S", ln)]
+    run: list[int] = []
+    expect = None
+    for i in reversed(idx):
+        n = int(re.match(r"^(\d{1,3})", lines[i]).group(1))
+        if expect is None or n == expect:
+            run.append(i)
+            expect = n - 1
+            if n == 1:
+                break
+        elif run:
+            break
+    if len(run) < 2 or expect != 0:
+        return text
+    for i in run:
+        lines[i] = re.sub(r"^(\d{1,3})\s+", r"[\1] ", lines[i])
+    return "\n".join(lines)
+
+
+def _date_words_iso(iso: str) -> str:
+    """'2025-07-28' → 'July 28, 2025' (the form a Philippine citation uses)."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    if not m:
+        return iso or ""
+    month = [k for k, v in _MONTHS.items() if v == int(m.group(2))][0].title()
+    return f"{month} {int(m.group(3))}, {m.group(1)}"
+
+
+# ph.elibrary stays out of SOURCES while its firewall refuses this host (see the module docstring).
+SOURCES = [LawphilSource(), LawphilDecisionsSource()]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -158,9 +159,16 @@ def normalize_plan_usage(raw: dict[str, Any]) -> dict[str, Any]:
     """The plan part of the CLI's `get_usage` answer (what `/usage` shows).
 
     Kept: the plan type, every limit window (kind, percent used, reset time,
-    severity) and the extra-usage credits. Dropped: the CLI's own session
-    totals and its behaviour recommendations, which describe Claude Code use
-    on this machine, not the plan.
+    severity, and the model or surface a scoped one is for) and the
+    extra-usage credits. Dropped: the CLI's own session totals and its
+    behaviour recommendations, which describe Claude Code use on this
+    machine, not the plan.
+
+    ``is_active`` is the server's *headline pick* — the one row a
+    single-value indicator shows — not whether the limit is in force; a
+    ``weekly_scoped`` row is a limit on one model only (``scope_model``,
+    e.g. "Fable"). Whether a row governs the helper's own models is
+    :func:`with_applies`.
     """
     from datetime import datetime, timezone
 
@@ -174,6 +182,8 @@ def normalize_plan_usage(raw: dict[str, Any]) -> dict[str, Any]:
             "severity": item.get("severity") or "normal",
             "is_active": item.get("is_active", True),
             "scope": item.get("scope"),
+            "scope_model": _scope_name(item.get("scope"), "model"),
+            "scope_surface": _scope_name(item.get("scope"), "surface"),
         }
         for item in limits_raw.get("limits") or []
         if isinstance(item, dict)
@@ -193,6 +203,39 @@ def normalize_plan_usage(raw: dict[str, Any]) -> dict[str, Any]:
         },
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+
+
+def _scope_name(scope: Any, key: str) -> Optional[str]:
+    part = scope.get(key) if isinstance(scope, dict) else None
+    name = part.get("display_name") if isinstance(part, dict) else None
+    return str(name) if name else None
+
+
+def limit_is_for_model(display_name: str, model_ids: list[str]) -> bool:
+    """Whether a limit the server scopes to ``display_name`` ("Fable",
+    "Opus 5.5") is a limit on any of ``model_ids`` ("claude-opus-5-5").
+
+    The name, lower-cased and hyphenated without a leading "claude", must
+    appear in the id between word boundaries — the CLI itself matches scoped
+    rows to a model by display name.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", display_name.lower()).strip("-")
+    slug = slug.removeprefix("claude-")
+    if not slug or slug == "claude":
+        return True
+    return any(f"-{slug}-" in f"-{model.lower()}-" for model in model_ids)
+
+
+def with_applies(usage: dict[str, Any], model_ids: list[str]) -> dict[str, Any]:
+    """``usage`` with each limit marked ``applies``: False only for a limit
+    scoped to a model none of ``model_ids`` is — a Fable-only weekly cap
+    does not stop an Opus turn, and must not read as the helper's usage."""
+    limits = []
+    for lim in usage.get("limits") or []:
+        model = lim.get("scope_model") or _scope_name(lim.get("scope"), "model")
+        applies = limit_is_for_model(model, model_ids) if model else True
+        limits.append({**lim, "scope_model": model, "applies": applies})
+    return {**usage, "limits": limits, "models": list(model_ids)}
 
 
 def _plan_usage_path(settings: Settings) -> Path:
@@ -274,6 +317,85 @@ def plan_usage(settings: Settings, *, max_age_s: float = PLAN_USAGE_MAX_AGE_S) -
     return fresh or cached
 
 
+_USAGE_LOCK = threading.Lock()
+_USAGE_SNAPSHOTS_KEPT = 2000
+#: The counters of a `model_usage` entry; the rest (contextWindow,
+#: maxOutputTokens, canonicalModel) describe the model.
+_USAGE_COUNTERS = (
+    "inputTokens",
+    "outputTokens",
+    "cacheReadInputTokens",
+    "cacheCreationInputTokens",
+    "webSearchRequests",
+    "costUSD",
+)
+
+
+def _usage_snapshots_path(settings: Settings) -> Path:
+    return settings.state_dir / "claude_code" / "session_usage.json"
+
+
+def session_usage_delta(
+    settings: Settings,
+    session_id: Optional[str],
+    model_usage: dict[str, Any],
+    *,
+    resumed: bool,
+) -> Optional[dict[str, dict[str, Any]]]:
+    """What this run added to a session's usage, per model.
+
+    The CLI reports `model_usage` (and `total_cost_usd`) for the session so
+    far, and a resumed session carries the earlier turns' figures: recorded as
+    they come, every turn re-counted all the turns before it (one chat's
+    ledger rows climbed $80 → $92 across a dozen turns). The session's last
+    figures are kept here and subtracted. None when a resumed session has no
+    earlier figures (its previous turn predates this record): the caller then
+    falls back to the turn's own usage.
+    """
+    current = {
+        str(name): {k: v for k, v in dict(mu or {}).items()}
+        for name, mu in (model_usage or {}).items()
+    }
+    if not session_id:
+        return current
+    path = _usage_snapshots_path(settings)
+    with _USAGE_LOCK:
+        try:
+            snapshots = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(snapshots, dict):
+                snapshots = {}
+        except (OSError, ValueError):
+            snapshots = {}
+        previous = snapshots.get(session_id)
+        snapshots.pop(session_id, None)
+        snapshots[session_id] = {"models": current}
+        if len(snapshots) > _USAGE_SNAPSHOTS_KEPT:
+            for stale in list(snapshots)[: len(snapshots) - _USAGE_SNAPSHOTS_KEPT]:
+                snapshots.pop(stale, None)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(snapshots), encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
+    if previous is None:
+        return None if resumed else current
+    before = previous.get("models") or {}
+    delta: dict[str, dict[str, Any]] = {}
+    for name, mu in current.items():
+        prior = before.get(name) or {}
+        counters = [k for k in _USAGE_COUNTERS if isinstance(mu.get(k), (int, float))]
+        if any(mu[k] < (prior.get(k) or 0) for k in counters):
+            delta[name] = dict(mu)  # the CLI started counting afresh
+            continue
+        row = dict(mu)
+        for key in counters:
+            row[key] = mu[key] - (prior.get(key) or 0)
+        delta[name] = row
+    return delta
+
+
 def display_tool_name(name: str) -> str:
     """A tool's name as the UI knows it: the legal tools without their prefix."""
     return name[len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else name
@@ -294,6 +416,7 @@ def options(
     partial: bool = True,
     persist: bool = True,
     output_format: Optional[dict[str, Any]] = None,
+    hooks: Optional[dict[str, Any]] = None,
 ) -> Any:
     """ClaudeAgentOptions for a legal_helper session.
 
@@ -335,6 +458,7 @@ def options(
         env=subprocess_env(),
         extra_args=extra,
         output_format=output_format,
+        hooks=hooks,
         # A rendered page comes back as a base64 image in one stdout line.
         max_buffer_size=64 * 1024 * 1024,
     )

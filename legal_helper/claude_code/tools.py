@@ -20,9 +20,10 @@ from .runtime import SERVER_NAME
 #: type. `load_skill` / `read_skill_file` → the Skill tool and Read;
 #: `run_workflow` → the Agent tool and its `legal-specialist`; `create_deck` and
 #: `run_procedure` drive a skill in a sub-agent of their own, which here is the
-#: `deck-builder` sub-agent or the skill run directly with Bash.
+#: `deck-builder` sub-agent or the skill run directly with Bash; `write_page` →
+#: Write (the page is published by where it lands, not by the tool).
 REPLACED_TOOLS = frozenset(
-    {"load_skill", "read_skill_file", "run_workflow", "create_deck", "run_procedure"}
+    {"load_skill", "read_skill_file", "run_workflow", "create_deck", "run_procedure", "write_page"}
 )
 
 
